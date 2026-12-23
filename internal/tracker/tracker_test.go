@@ -51,7 +51,8 @@ func SetupTestDB(t *testing.T) *sql.DB {
 			user_id TEXT,
 			uploaded INTEGER DEFAULT 0,
 			downloaded INTEGER DEFAULT 0,
-			created_at INTEGER
+			created_at INTEGER,
+			sync_id TEXT DEFAULT ''
 		)`,
 	}
 	for _, schema := range schemas {

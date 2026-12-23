@@ -1,6 +1,6 @@
 # `wl` CLI — Weightless Torrent Tool
 
-A single Go binary that creates and downloads hybrid BitTorrent v1+v2 torrents, with built-in tracker registration and passkey authentication.
+A single Go binary that creates, downloads and seeds hybrid BitTorrent v1+v2 torrents, with built-in tracker registration and passkey authentication.
 
 ```bash
 wl version   # prints the build version, commit, and date (set via -ldflags)
@@ -20,7 +20,9 @@ Flags:
                   magnet URI dn= param, and output .torrent filename only.
                   For directory torrents, --name sets info.name directly.
   --tracker       Tracker base URL (default: http://localhost:8080)
-  --piece-length  Piece size in bytes, power of 2, >= 16384 (default: 262144)
+  --piece-length  Piece size in bytes, power of 2, >= 16384. Omitted or 0:
+                  the smallest power of two from 256 KiB to 16 MiB that gives
+                  at most 2048 pieces (16 MiB for content over 32 GiB)
   --api-key       API key for authenticated registration
   --user-id       User ID for passkey auth (or set WL_USER_ID env)
   --secret        Tracker secret for passkey signing (or set TRACKER_SECRET env)
@@ -77,7 +79,8 @@ wl create --name "My-Dataset" --webseed "https://mirror1.example.com/data.tar" .
 
 - **Entry point**: `cmd/wl/main.go`
 - **Torrent library**: `internal/torrent/torrent.go` — pure Go, zero-CGO, uses `crypto/sha1`, `crypto/sha256`, and `github.com/zeebo/bencode`
-- **No external torrent dependencies** — does not use `anacrolix/torrent` or any CGO libraries
+- **Transfers** — `wl get` and `wl seed` use `github.com/anacrolix/torrent` (`internal/client/`); torrent creation does not
+- **Zero-CGO** — build with `CGO_ENABLED=0`; with cgo on, the library links its C++ uTP and C SQLite code
 
 ---
 
@@ -91,6 +94,7 @@ Flags:
   --output        Output directory (default: current directory)
   --user-id       User ID for passkey auth (or set WL_USER_ID env)
   --secret        Tracker secret for passkey signing (or set TRACKER_SECRET env)
+  --seed          Keep seeding after the download until interrupted
 ```
 
 ### Examples
@@ -108,32 +112,66 @@ wl get --user-id alice "magnet:?xt=urn:btih:abc123..."
 
 ### What happens when you run `wl get`
 
-1. Parses the magnet URI — extracts v1/v2 info hashes, tracker URL, display name
-2. **Fast path**: Fetches `.torrent` metadata from the tracker's `/api/registry/torrent` API
-3. Decodes the bencoded info dict — file list, piece hashes, piece length
-4. Saves the `.torrent` file to the output directory
-5. Announces `started` to the tracker to discover peers
-6. Downloads pieces concurrently from the swarm (multi-worker, configurable)
-7. Verifies each piece with SHA-1 hash checking
-8. Writes verified data to disk (handles multi-file torrents with correct offsets)
-9. Announces `completed` then `stopped` (or just `stopped` on failure or Ctrl-C), so the tracker counts the download and drops the peer instead of listing it for another hour. `wl get` does not seed, so `uploaded` is always reported as 0.
+1. Parses the magnet URI — info hashes, tracker URL, display name, web seeds (`ws=`)
+2. **Fast path**: fetches the `.torrent` from the tracker's `/api/registry/torrent` API and checks it against the magnet's hashes. Without one, the info dict is fetched from peers (BEP 9)
+3. Saves the `.torrent` file to the output directory
+4. Hashes any data already there, so only missing or wrong pieces are fetched. A file keeps a `.part` suffix until all of it is verified
+5. Announces `started` (before step 3 when metadata has to come from peers) and downloads from peers and web seeds (BEP 19, from `ws=` and the torrent's `url-list`), asking the tracker for new peers every minute
+6. Announces `completed` then `stopped` (or just `stopped` on failure or Ctrl-C), reporting the bytes actually transferred. With `--seed` it stays in the swarm until interrupted
+
+A multi-file torrent's files are written directly into `--output`, with no directory named after the torrent. BEP 47 padding files are not written. The download fails if the tracker lists no peers and there is no web seed, or if no new data arrives for 2 minutes; running it again resumes.
 
 ### Input safety
 
-Metadata is untrusted whether it comes from the registry or from a peer over BEP 9:
+Metadata is untrusted whether it comes from the registry or from a peer:
 
-- File paths are rejected if any component is empty, `.`, `..`, absolute, or contains a path separator or NUL. Storage independently refuses to write outside `--output`.
-- The v1 `pieces` string must be a whole number of 20-byte hashes and match the piece count implied by the total size. v2-only torrents (no v1 `pieces`) are refused; the downloader verifies against SHA-1 pieces only.
-- Bencode is structurally validated (size, depth, list/dict length) before decoding.
-- The magnet's `dn` (display name) is attacker-controlled too: it names the output `.torrent` file, so it's rejected outright (falling back to the info hash) if it contains a path separator, NUL, or a bare `.`/`..`, rather than reinterpreted. The `.torrent` file itself is written through an `os.Root` rooted at `--output`, so a pre-existing symlink planted at the target path can't redirect the write outside `--output`. The output directory is created first if it doesn't exist.
+- File paths are rejected, before anything is created, if any component is empty, `.`, `..`, absolute, or contains a path separator or NUL.
+- A path that passes through a symlink leading outside `--output` is rejected. This is checked once, when the files are opened: a symlink planted during the transfer is not caught.
+- The magnet's `dn` (display name) is attacker-controlled too: it names the output `.torrent` file, so it's rejected outright (falling back to the info hash) if it contains a path separator, NUL, or a bare `.`/`..`. That file is written through an `os.Root` rooted at `--output`.
+- The only tracker contacted is the one chosen for the announce; other trackers named in a torrent, DHT and UPnP are all off, so the passkey goes to that tracker alone.
+- Web seed URLs come from the magnet or torrent and are fetched as given.
 
-### P2P Features
+## `wl seed` — Serve existing data
 
-- **BEP 3** — Peer Wire Protocol (handshake, choke/unchoke, request/piece)
-- **BEP 10** — Extension Protocol (negotiates extensions with peers)
-- **BEP 9** — Metadata Exchange (fetch info dict from peers when tracker API is unavailable). Interleaved `bitfield`/`have`/keep-alive/PEX messages are skipped, and each reply is checked for piece index and length.
-- **Concurrent swarm** — Multiple workers download from different peers simultaneously
-- **Reconnect on failure** — Automatically retries failed pieces with other peers
+```
+wl seed [flags] <torrent-file> <data-path>
+
+Flags:
+  --tracker       Tracker base URL, used if the torrent names none
+  --user-id       User ID for passkey auth (or set WL_USER_ID env)
+  --secret        Tracker secret for passkey signing (or set TRACKER_SECRET env)
+```
+
+`<data-path>` is the file of a single-file torrent, or the directory holding the files of a multi-file one. Every file must have the recorded size and pass verification; the data is never modified. The tracker is the torrent's `announce` URL, re-signed when `--user-id` and `--secret` are given. `wl seed` listens on a random port, announces every 30 minutes, and on Ctrl-C reports its final upload count before `stopped`.
+
+---
+
+## `wl keygen`, `wl publish`, `wl pull` — Hub repositories
+
+```
+wl keygen  [--out FILE]
+wl publish [flags] <path> publisher/name
+wl pull    [flags] publisher/name[@revision]
+```
+
+Flags go before the arguments. `<config>` is `WL_CONFIG_DIR`, or `weightless` under the OS user config directory. Publisher names match `^[a-z0-9][a-z0-9-]{1,38}$`; repository names match `^[a-z0-9][a-z0-9._-]{1,95}$` without `..`.
+
+**`keygen`** writes a new Ed25519 private key (hex seed, mode 0600) to `--out` (default `<config>/key`) and prints the public key. It never overwrites a file and never prints the private key. There is no recovery or rotation.
+
+**`publish`** flags: `--tracker`, `--key`, `--type model|dataset` (required for a new repository), `--message` (at most 1024 bytes), `--user-id`, `--secret`, `--piece-length`. It reads the repository head, builds the hybrid torrent, writes `<name>.torrent` to the current directory, then signs a revision whose parent is that head and sends both; the hub registers the torrent. No `REGISTRY_KEY` is needed. The torrent must be at most 16 MiB: raise `--piece-length` for large content. If someone else published in between, the hub answers 409: run it again. It does not seed.
+
+**`pull`** flags: `--tracker`, `--output`, `--user-id`, `--secret`. Without `@revision` it takes the head. Before downloading it checks that:
+
+1. the revision names the requested repository (and revision);
+2. its ID and signature verify against the publisher key;
+3. that key equals the one pinned for this tracker and publisher;
+4. the registry's torrent hashes to both signed info hashes.
+
+When pulling the head, the revision must also be, or verifiably descend from, the head last pulled from this repository (kept in `<config>/seen/`). A taken-down revision in between breaks that proof, so the pull fails until you delete the file named in the error.
+
+The key is pinned on first use, in `<config>/pins/`. A changed key is an error; delete the pin file named in the message only after confirming the change with the publisher. The download itself is `wl get`.
+
+Limit: on a first pull, a registry can serve an older, validly signed head. Pin a `@revision` when the exact version matters.
 
 ---
 
@@ -147,13 +185,17 @@ info = {
     "length": N,                  # v1: total file size (single file)
     "meta version": 2,            # v2 marker
     "name": "...",                # shared
-    "piece length": 262144,       # shared
+    "piece length": 262144,       # shared; follows the content size
     "pieces": <SHA-1 hashes>,     # v1: concatenated 20-byte SHA-1 per piece
     "source": "your-source-tag"     # branding
 }
 ```
 
-For multi-file torrents, `length` is replaced by `files` (v1 file list).
+For multi-file torrents, `length` is replaced by `files` (v1 file list). The list follows the order of the v2 file tree, and with more than one file, each file that ends off a piece boundary (the last one included) is followed by a BEP 47 pad file (`attr: "p"`, path `.pad/<length>`). Pad bytes are zeros: they count in the v1 `pieces` but are not content, and a client must not write them to disk.
+
+A torrent with no content bytes (an empty file, or a directory of only empty files) is written but libtorrent refuses to load it. Empty files next to non-empty ones are fine.
+
+**Info hashes changed.** Torrents made before the BEP 52 padding and BEP 47 pad file fixes have different v1 and v2 info hashes from torrents made now for the same content. libtorrent 2.x rejects most of the old ones; recreate and re-register them.
 
 The top-level metainfo also includes `piece layers` (v2 Merkle tree intermediate hashes) for files spanning multiple pieces.
 

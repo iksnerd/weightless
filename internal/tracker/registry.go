@@ -144,6 +144,16 @@ func HandleAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		// A taken-down torrent may not return, under its own hashes or others.
+		v2, v1 := torrentHashes(body.TorrentData)
+		if blocked, err := hashesBlocked(DB, body.InfoHash, body.V1InfoHash, v2, v1); err != nil {
+			http.Error(w, "Database error", http.StatusInternalServerError)
+			return
+		} else if blocked {
+			http.Error(w, "info_hash is blocked", http.StatusGone)
+			return
+		}
+
 		_, err := DB.Exec(
 			`INSERT INTO registry (info_hash, v1_info_hash, name, created_at, verified, description, publisher, license, size, category, tags, torrent_data)
 			VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)
@@ -248,10 +258,20 @@ func HandleTorrentDownload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var data []byte
-	var name string
-	err := DB.QueryRow("SELECT torrent_data, name FROM registry"+registryLookup, hash, hash).Scan(&data, &name)
+	var name, rowV2, rowV1 string
+	err := DB.QueryRow("SELECT torrent_data, name, info_hash, v1_info_hash FROM registry"+registryLookup, hash, hash).
+		Scan(&data, &name, &rowV2, &rowV1)
 	if err != nil || len(data) == 0 {
 		http.Error(w, "Torrent not found", http.StatusNotFound)
+		return
+	}
+
+	v2, v1 := torrentHashes(data)
+	if blocked, err := hashesBlocked(DB, hash, rowV2, rowV1, v2, v1); err != nil {
+		http.Error(w, "Database error", http.StatusInternalServerError)
+		return
+	} else if blocked {
+		http.Error(w, "info_hash is blocked", http.StatusGone)
 		return
 	}
 
@@ -433,6 +453,7 @@ func HandleMetadata(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Error parsing torrent data", http.StatusInternalServerError)
 		return
 	}
+	meta.Files = meta.ContentFiles()
 
 	if err := json.NewEncoder(w).Encode(meta); err != nil {
 		log.Printf("Error writing metadata response: %v", err)

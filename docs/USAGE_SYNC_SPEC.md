@@ -1,10 +1,8 @@
 # Usage-Sync Contract: Tracker → Hub
 
-**Status:** partially implemented. The tracker side (POST of deltas, header auth, SQLite
-backlog on failure) ships today in `internal/tracker/state.go`. The idempotency mechanism
-in §4 is **proposed**: it is not yet in the code, and the current behavior has the
-double-count hazard described in §4. The Hub endpoint itself lives in the separate Hub
-repository.
+**Status:** the tracker side is implemented (`internal/tracker/usagesync.go`): delta POST,
+header auth, `sync_id` idempotency (§4) and the SQLite backlog. The Hub endpoint lives in the
+separate Hub repository and must persist processed `sync_id`s for §4 to hold.
 
 This is the one cross-component contract in the Weightless system: two independently
 deployed processes (the Go tracker and the Next.js Hub) that must agree on a wire format.
@@ -51,15 +49,14 @@ identifiers the tracker already uses.
   last successful sync. The Hub MUST treat them as increments to the user's running totals.
 - `sync_id` is the idempotency key defined in §4.
 
-> **Migration note.** The shipped tracker currently sends the bare delta map as the
-> top-level object (no `sync_id`, no `deltas` wrapper), matching the old HUB_SPEC example.
-> Adopting this contract is a coordinated change on both sides: the Hub SHOULD accept the
-> legacy bare-map shape (treating it as non-idempotent) until the tracker is upgraded to
-> send the wrapped, keyed form.
+> **Migration note.** Earlier trackers sent the bare delta map as the top-level object (no
+> `sync_id`, no `deltas` wrapper). The Hub MUST accept the wrapped form before an upgraded
+> tracker is deployed, and SHOULD keep accepting the bare map (as non-idempotent) until
+> every tracker is upgraded.
 
 ## 4. Idempotency (the correctness fix)
 
-**The hazard in today's code.** The tracker clears a user's in-RAM delta only after a `200`.
+**The hazard without a key.** A tracker clears a user's in-RAM delta only after a `200`.
 If the Hub commits the increment but the response is lost (a network drop after the Hub's
 DB write), the tracker's `client.Do` returns an error, so it keeps the delta and resends it
 on the next tick. The Hub then increments a second time. The deltas are silently inflated.
@@ -96,16 +93,15 @@ The tracker uses a 5-second client timeout. The SQLite `usage_backlog` table
 path resends those rows, and under this contract each drained batch MUST carry a stable
 `sync_id` so a drain that races a recovered live sync cannot double-apply.
 
-> **Current vs proposed.** Shipped today: the 5xx/transport rows above, the SQLite backlog,
-> and the RAM-hold-on-unreachable behavior. Proposed: the `sync_id` column on every row of
-> this table, stable ids across the RAM and backlog paths, and the Hub-side processed-id
-> store. Until those land, the `200`-clears-RAM path retains the double-count hazard of §4.
+> **As implemented.** A batch is frozen with its `sync_id` until acknowledged; deltas that
+> accrue meanwhile go in the next batch. Backlog rows store the batch's `sync_id` and each
+> drain request resends exactly one stored batch. Rows from before the column existed are
+> grouped under a new, persisted id. One difference from the table: any non-`200` status,
+> including `403`, is moved to the backlog under the same `sync_id`. A batch held only in RAM
+> (transport error) is lost if the tracker exits before delivering it.
 
 ## 6. Open questions
 
-- **Backlog `sync_id` assignment.** Should each `usage_backlog` row carry its original
-  batch's `sync_id`, or should drains form a new batch with a new id? The former preserves
-  idempotency across a crash; the latter is simpler but reintroduces the hazard.
 - **Processed-id retention.** How long must the Hub keep applied `sync_id`s before pruning?
   Long enough to outlive the longest possible tracker retry/backlog window.
 - **Per-user vs per-batch granularity.** A batch is all-or-nothing today. If the Hub applies

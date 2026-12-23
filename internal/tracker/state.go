@@ -1,13 +1,9 @@
 package tracker
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"log"
 	"maps"
-	"net/http"
-	"os"
 	"sync"
 	"time"
 
@@ -34,6 +30,9 @@ type SwarmState struct {
 	mu    sync.RWMutex
 	Peers map[string]map[string]*Peer // info_hash -> peer_id -> Peer
 	Users map[string]*UserUsage       // user_id -> usage deltas
+	// pending is the batch sent to the Hub but not yet acknowledged. Its
+	// deltas are still counted in Users.
+	pending *usageBatch
 }
 
 var State = &SwarmState{
@@ -244,175 +243,6 @@ func (s *SwarmState) FlushToDB() {
 	if err := tx.Commit(); err != nil {
 		log.Printf("Flush error (commit): %v", err)
 	}
-}
-
-// postUsageSync marshals payload and POSTs it to the Hub's usage-sync
-// endpoint, authenticated with REGISTRY_KEY when one is set. It returns the
-// response status code, or an error if the payload could not be built or the
-// request could not be completed at all.
-func postUsageSync(hubURL string, payload map[string]UserUsage, timeout time.Duration) (int, error) {
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return 0, fmt.Errorf("marshal usage payload: %w", err)
-	}
-
-	req, err := http.NewRequest("POST", hubURL+"/api/internal/usage-sync", bytes.NewBuffer(body))
-	if err != nil {
-		return 0, fmt.Errorf("create sync request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if key := os.Getenv("REGISTRY_KEY"); key != "" {
-		req.Header.Set("X-Weightless-Key", key)
-	}
-
-	client := &http.Client{Timeout: timeout}
-	resp, err := client.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer resp.Body.Close()
-	return resp.StatusCode, nil
-}
-
-// FlushUsers sends in-memory usage deltas to the external Hub.
-// It is resilient: if the Hub is down, it keeps the deltas in RAM to try again later.
-func (s *SwarmState) FlushUsers() {
-	s.mu.RLock()
-	if len(s.Users) == 0 {
-		s.mu.RUnlock()
-		return
-	}
-
-	hubURL := os.Getenv("HUB_URL")
-	if hubURL == "" {
-		s.mu.RUnlock()
-		log.Println("HUB_URL not set, usage deltas accumulating in RAM")
-		return
-	}
-
-	// Prepare payload from snapshot
-	payload := make(map[string]UserUsage)
-	for id, usage := range s.Users {
-		payload[id] = *usage
-	}
-	s.mu.RUnlock()
-
-	status, err := postUsageSync(hubURL, payload, 5*time.Second)
-	if err != nil {
-		log.Printf("Hub sync unreachable (%v), holding %d users in RAM", err, len(payload))
-		return
-	}
-
-	if status != http.StatusOK {
-		log.Printf("Hub sync returned error %d, backing up to SQLite", status)
-		if err := s.backupUsageToDB(payload); err != nil {
-			log.Printf("Failed to back up usage to SQLite (%v), keeping %d users in RAM", err, len(payload))
-			return
-		}
-	} else {
-		log.Printf("Successfully synced usage for %d users to Hub", len(payload))
-	}
-
-	s.mu.Lock()
-	// Subtract ONLY the amounts we just sent. Deltas that accrued for these
-	// users while the POST was in flight stay in RAM for the next flush.
-	for id, sent := range payload {
-		live := s.Users[id]
-		if live == nil {
-			continue
-		}
-		live.Uploaded -= sent.Uploaded
-		live.Downloaded -= sent.Downloaded
-		if live.Uploaded == 0 && live.Downloaded == 0 {
-			delete(s.Users, id)
-		}
-	}
-	s.mu.Unlock()
-}
-
-// backupUsageToDB saves usage deltas to the local SQLite backlog for later
-// draining. Returns an error if any row failed to persist, so the caller
-// knows the usage was not durably recorded and must not be cleared from RAM.
-func (s *SwarmState) backupUsageToDB(usage map[string]UserUsage) error {
-	tx, err := DB.Begin()
-	if err != nil {
-		return fmt.Errorf("start backlog tx: %w", err)
-	}
-	defer tx.Rollback()
-
-	stmt, err := tx.Prepare("INSERT INTO usage_backlog (user_id, uploaded, downloaded, created_at) VALUES (?, ?, ?, ?)")
-	if err != nil {
-		return fmt.Errorf("prepare backlog stmt: %w", err)
-	}
-	defer stmt.Close()
-
-	now := time.Now().Unix()
-	for id, u := range usage {
-		if _, err := stmt.Exec(id, u.Uploaded, u.Downloaded, now); err != nil {
-			return fmt.Errorf("insert backlog row for %s: %w", id, err)
-		}
-	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit usage backlog: %w", err)
-	}
-	return nil
-}
-
-// DrainBacklog attempts to sync the SQLite usage backlog to the external Hub.
-func (s *SwarmState) DrainBacklog() {
-	hubURL := os.Getenv("HUB_URL")
-	if hubURL == "" {
-		return
-	}
-
-	// 1. Fetch oldest backlog records
-	rows, err := DB.Query("SELECT rowid, user_id, uploaded, downloaded FROM usage_backlog ORDER BY created_at ASC LIMIT 100")
-	if err != nil {
-		return
-	}
-	defer rows.Close()
-
-	type record struct {
-		rowid int64
-		id    string
-		u     UserUsage
-	}
-	var records []record
-	payload := make(map[string]UserUsage)
-
-	for rows.Next() {
-		var r record
-		if err := rows.Scan(&r.rowid, &r.id, &r.u.Uploaded, &r.u.Downloaded); err != nil {
-			continue
-		}
-		records = append(records, r)
-		// Accumulate if same user appears multiple times in backlog
-		existing := payload[r.id]
-		existing.Uploaded += r.u.Uploaded
-		existing.Downloaded += r.u.Downloaded
-		payload[r.id] = existing
-	}
-
-	if len(records) == 0 {
-		return
-	}
-
-	// 2. Try to sync to Hub
-	status, err := postUsageSync(hubURL, payload, 10*time.Second)
-	if err != nil {
-		log.Printf("DrainBacklog: sync error: %v", err)
-		return // network error, try again next cycle
-	}
-	if status != http.StatusOK {
-		return // non-200, try again next cycle
-	}
-
-	// 3. Delete synced records from DB
-	for _, r := range records {
-		_, _ = DB.Exec("DELETE FROM usage_backlog WHERE rowid = ?", r.rowid)
-	}
-	log.Printf("Drained %d records from usage backlog to Hub", len(records))
 }
 
 // PruneMemory removes peers from RAM that haven't announced in over an hour.

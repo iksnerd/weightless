@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"weightless/internal/torrent"
@@ -54,5 +55,37 @@ func TestHandleMetadata(t *testing.T) {
 	}
 	if len(meta.Files) != 1 {
 		t.Errorf("expected 1 file, got %d", len(meta.Files))
+	}
+}
+
+func TestHandleMetadataHidesPadFiles(t *testing.T) {
+	DB = SetupTestDB(t)
+	defer DB.Close()
+
+	dir := t.TempDir()
+	for _, name := range []string{"a", "b"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("content"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := torrent.Create(torrent.CreateOptions{Path: dir, Name: "ds", AnnounceURL: "http://t/announce"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = DB.Exec(`INSERT INTO registry (info_hash, name, torrent_data, created_at) VALUES (?, ?, ?, ?)`,
+		res.InfoHashHex, "ds", res.TorrentBytes, 12345)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w := httptest.NewRecorder()
+	HandleMetadata(w, httptest.NewRequest("GET", "/api/registry/meta?info_hash="+res.InfoHashHex, nil))
+
+	var meta torrent.TorrentMeta
+	if err := json.NewDecoder(w.Body).Decode(&meta); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if len(meta.Files) != 2 || meta.TotalSize != 14 {
+		t.Errorf("files = %+v, total = %d; want 2 files totalling 14", meta.Files, meta.TotalSize)
 	}
 }

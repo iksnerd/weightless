@@ -129,7 +129,7 @@ per-piece SHA-1 verification. Peer exchange (BEP 11) and HTTP web-seed fallback 
 are in place for swarms that are sparse or briefly seedless.
 
 What is honest to report as constants rather than as adjectives: 16 KiB Merkle blocks,
-256 KiB default pieces, a 5 request/second per-IP token bucket with a burst of 10, a
+pieces of 256 KiB to 16 MiB by content size, a 5 request/second per-IP token bucket with a burst of 10, a
 10-second state flush, up to 50 peers returned per announce, one static binary, and a
 Prometheus `/metrics` endpoint for swarms, peers, and request counts. The whole tracker is
 a few thousand lines of Go with no external services behind it.

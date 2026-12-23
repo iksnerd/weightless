@@ -1,9 +1,10 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -12,7 +13,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	abencode "github.com/anacrolix/torrent/bencode"
+	"github.com/anacrolix/torrent/metainfo"
 	"github.com/zeebo/bencode"
 	"weightless/internal/client"
 	"weightless/internal/torrent"
@@ -487,6 +491,7 @@ func TestEndToEndCreateAndRegister(t *testing.T) {
 // --- wl get ---
 
 // torrentServer returns a test server that serves .torrent bytes on /api/registry/torrent and peer lists on /announce.
+// An empty peerAddr gives an empty swarm.
 func torrentServer(t *testing.T, torrentData []byte, peerAddr string) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -508,6 +513,9 @@ func torrentServer(t *testing.T, torrentData []byte, peerAddr string) *httptest.
 			copy(peerBytes[0:4], ip)
 			binary.BigEndian.PutUint16(peerBytes[4:6], uint16(port))
 
+			if peerAddr == "" {
+				peerBytes = nil
+			}
 			resp := map[string]interface{}{
 				"interval": 1800,
 				"peers":    string(peerBytes),
@@ -539,7 +547,7 @@ func TestGetParsesAndFetchesTorrent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	peerAddr := startMockPeer(t, result.InfoHashV1[:], pieceData)
+	peerAddr := startSeeder(t, result.TorrentBytes, path)
 	server := torrentServer(t, result.TorrentBytes, peerAddr)
 	defer server.Close()
 
@@ -557,6 +565,8 @@ func TestGetParsesAndFetchesTorrent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runGet failed: %v", err)
 	}
+
+	assertDownloaded(t, outDir, "getme.dat", pieceData)
 
 	// Check .torrent file was saved
 	saved := filepath.Join(outDir, "getme.dat.torrent")
@@ -592,11 +602,11 @@ func TestGetRejectsMismatchedRegistryMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The mock peer only serves pieces, not BEP 9 metadata, so once the
-	// mismatched registry response is rejected, metadata fallback has nothing
-	// to succeed with — runGet must fail rather than accept the substitution.
-	peerAddr := startMockPeer(t, real.InfoHashV1[:], pieceData)
-	server := torrentServer(t, malicious.TorrentBytes, peerAddr)
+	// Once the mismatched registry response is rejected, metadata fallback has
+	// nothing to succeed with — runGet must fail rather than accept the
+	// substitution.
+	// The tracker names no usable peer, so nothing else can supply the metadata.
+	server := torrentServer(t, malicious.TorrentBytes, "")
 	defer server.Close()
 
 	magnet := "magnet:?xt=urn:btih:" + real.InfoHashV1Hex +
@@ -631,7 +641,7 @@ func TestGetRejectsPathTraversalDisplayName(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	peerAddr := startMockPeer(t, result.InfoHashV1[:], pieceData)
+	peerAddr := startSeeder(t, result.TorrentBytes, path)
 	server := torrentServer(t, result.TorrentBytes, peerAddr)
 	defer server.Close()
 
@@ -677,7 +687,7 @@ func TestGetUsesTrackerFromMagnet(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	peerAddr := startMockPeer(t, result.InfoHashV1[:], pieceData)
+	peerAddr := startSeeder(t, result.TorrentBytes, path)
 
 	// Server that actually serves the torrent
 	var requestedHash string
@@ -742,7 +752,7 @@ func TestGetPreservesMagnetPasskey(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	peerAddr := startMockPeer(t, result.InfoHashV1[:], pieceData)
+	peerAddr := startSeeder(t, result.TorrentBytes, path)
 	passkeyPath := "/announce/alice." + strings.Repeat("a", 64)
 
 	var announcedPath string
@@ -832,23 +842,27 @@ func TestGetDirectoryTorrent(t *testing.T) {
 		"a.txt": []byte("aaaa"),
 		"b.txt": []byte("bbbb"),
 	})
-	result, err := torrent.Create(torrent.CreateOptions{
-		Path: dir, Name: "dataset", PieceLength: torrent.MinPieceLength,
-		AnnounceURL: "http://localhost:8080/announce",
-	})
+	info := metainfo.Info{PieceLength: torrent.MinPieceLength}
+	layers, err := info.BuildHybridFromFilePath(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	infoBytes, err := abencode.Marshal(&info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mi := metainfo.MetaInfo{InfoBytes: infoBytes, PieceLayers: layers}
+	var torrentBytes bytes.Buffer
+	if err := mi.Write(&torrentBytes); err != nil {
+		t.Fatal(err)
+	}
 
-	pieceData := make([]byte, torrent.MinPieceLength)
-	copy(pieceData, "aaaabbbb") // Mock content for the first piece
-
-	peerAddr := startMockPeer(t, result.InfoHashV1[:], pieceData)
-	server := torrentServer(t, result.TorrentBytes, peerAddr)
+	peerAddr := startSeeder(t, torrentBytes.Bytes(), dir)
+	server := torrentServer(t, torrentBytes.Bytes(), peerAddr)
 	defer server.Close()
 
 	// Build magnet with the test server's URL
-	magnet := "magnet:?xt=urn:btih:" + result.InfoHashV1Hex +
+	magnet := "magnet:?xt=urn:btih:" + mi.HashInfoBytes().HexString() +
 		"&dn=dataset&tr=" + server.URL + "/announce"
 
 	outDir := t.TempDir()
@@ -860,6 +874,8 @@ func TestGetDirectoryTorrent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runGet failed: %v", err)
 	}
+	assertDownloaded(t, outDir, "a.txt", []byte("aaaa"))
+	assertDownloaded(t, outDir, "b.txt", []byte("bbbb"))
 }
 
 func TestParseTorrentMeta(t *testing.T) {
@@ -912,76 +928,51 @@ func TestFormatBytes(t *testing.T) {
 	}
 }
 
-// startMockPeer spins up a TCP server that simulates a BitTorrent peer for Stage B testing.
-func startMockPeer(t *testing.T, infoHash []byte, pieceData []byte) string {
+// startSeeder serves dataPath with `wl seed`'s engine and returns the peer's
+// address, learnt from its announce.
+func startSeeder(t *testing.T, torrentBytes []byte, dataPath string) string {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ports := make(chan string, 1)
+	tracker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("event") == client.EventStarted {
+			ports <- r.URL.Query().Get("port")
+		}
+		w.Write([]byte("d8:intervali1800e5:peers0:e"))
+	}))
+	t.Cleanup(tracker.Close)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	var seedErr error
+	go func() {
+		defer close(done)
+		seedErr = client.Seed(ctx, client.SeedOptions{TorrentBytes: torrentBytes, DataPath: dataPath, AnnounceURL: tracker.URL + "/announce"})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+		if seedErr != nil {
+			t.Errorf("Seed: %v", seedErr)
+		}
+	})
+	select {
+	case port := <-ports:
+		return net.JoinHostPort("127.0.0.1", port)
+	case <-done:
+		t.Fatalf("Seed: %v", seedErr)
+	case <-time.After(20 * time.Second):
+		t.Fatal("seeder never announced")
+	}
+	return ""
+}
+
+// assertDownloaded fails unless dir holds name with the given content.
+func assertDownloaded(t *testing.T, dir, name string, want []byte) {
+	t.Helper()
+	got, err := os.ReadFile(filepath.Join(dir, name))
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	go func() {
-		defer ln.Close()
-		conn, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-
-		// 1. Handshake
-		buf := make([]byte, 68)
-		if _, err := io.ReadFull(conn, buf); err != nil {
-			return
-		}
-		// Echo handshake (includes BEP 10 bit since client sets it)
-		conn.Write(buf)
-
-		// 2. BEP 10 extended handshake exchange
-		// The client will send an extended handshake because we echoed the BEP 10 bit.
-		// Read it, then send our own back.
-		extMsg, err := client.ReadMessage(conn)
-		if err != nil || extMsg == nil {
-			return
-		}
-		// Send our extended handshake response
-		extPayload, _ := bencode.EncodeBytes(map[string]interface{}{
-			"m": map[string]int{"ut_metadata": 1},
-		})
-		client.WriteMessage(conn, &client.Message{
-			ID:      client.MsgExtended,
-			Payload: append([]byte{0}, extPayload...),
-		})
-
-		// 3. State machine loop
-		for {
-			m, err := client.ReadMessage(conn)
-			if err != nil {
-				return
-			}
-			if m == nil {
-				continue
-			}
-
-			switch m.ID {
-			case client.MsgInterested:
-				// Unchoke the client
-				client.WriteMessage(conn, &client.Message{ID: client.MsgUnchoke})
-			case client.MsgRequest:
-				// Send the requested piece
-				if len(m.Payload) < 12 {
-					return
-				}
-				begin := binary.BigEndian.Uint32(m.Payload[4:8])
-				length := binary.BigEndian.Uint32(m.Payload[8:12])
-
-				payload := make([]byte, 8+length)
-				copy(payload[0:4], m.Payload[0:4]) // index
-				copy(payload[4:8], m.Payload[4:8]) // begin
-				copy(payload[8:], pieceData[begin:begin+length])
-				client.WriteMessage(conn, &client.Message{ID: client.MsgPiece, Payload: payload})
-			}
-		}
-	}()
-
-	return ln.Addr().String()
+	if !bytes.Equal(got, want) {
+		t.Errorf("%s: downloaded content differs", name)
+	}
 }

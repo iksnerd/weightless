@@ -71,6 +71,7 @@ func main() {
 	http.HandleFunc("/api/registry/search", tracker.GlobalRateLimiter.LimitMiddleware(tracker.HandleSearch))
 	http.HandleFunc("/api/registry/meta", tracker.GlobalRateLimiter.LimitMiddleware(tracker.HandleMetadata))
 	http.HandleFunc("/api/registry/torrent", tracker.GlobalRateLimiter.LimitMiddleware(tracker.HandleTorrentDownload))
+	tracker.RegisterHubRoutes(http.DefaultServeMux, tracker.GlobalRateLimiter)
 	http.HandleFunc("/health", tracker.HealthHandler)
 	http.Handle("/metrics", promhttp.Handler())
 	http.HandleFunc("/", tracker.IndexHandler)

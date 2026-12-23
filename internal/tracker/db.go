@@ -68,5 +68,8 @@ func InitSchema() {
 		}
 	}
 
+	migrateUsageBacklog()
+	initHubSchema()
+
 	log.Println("Schema initialized")
 }

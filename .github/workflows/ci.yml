@@ -32,4 +32,4 @@ jobs:
         run: go build -o weightless ./cmd/tracker/
 
       - name: Build CLI
-        run: go build -o wl ./cmd/wl/
+        run: CGO_ENABLED=0 go build -o wl ./cmd/wl/

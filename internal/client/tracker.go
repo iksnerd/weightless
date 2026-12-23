@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -24,9 +25,9 @@ const (
 
 // AnnounceOptions carries the per-announce parameters. Uploaded/Downloaded/Left
 // are reported to the tracker verbatim; the caller is responsible for keeping
-// them honest (this client never seeds, so Uploaded stays 0).
+// them honest.
 type AnnounceOptions struct {
-	InfoHash   string // raw 20-byte v1 info hash (binary, not hex)
+	InfoHash   string // raw info hash: 20-byte v1 or 32-byte v2 (binary, not hex)
 	PeerID     string // 20-byte BEP 20 peer id
 	Port       int
 	Uploaded   int64
@@ -125,4 +126,21 @@ func unpackPeers(peers []byte, ipLen int) ([]string, error) {
 	}
 
 	return addrs, nil
+}
+
+// GeneratePeerID returns a fresh 20-byte BEP 20 peer id ("-WL0020-" + 12
+// random alphanumerics).
+func GeneratePeerID() string {
+	const charset = "abcdefghijklmnopqrstuvwxyz0123456789"
+	b := make([]byte, 12)
+	// crypto/rand so two clients started in the same instant don't collide.
+	if _, err := rand.Read(b); err != nil {
+		// rand.Read never returns an error on supported platforms, but fall
+		// back to a fixed-but-valid suffix rather than panicking.
+		return "-WL0020-aaaaaaaaaaaa"
+	}
+	for i := range b {
+		b[i] = charset[int(b[i])%len(charset)]
+	}
+	return "-WL0020-" + string(b)
 }

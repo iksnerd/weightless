@@ -2,10 +2,13 @@ package torrent
 
 import (
 	"bytes"
+	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -77,15 +80,13 @@ func TestExtractPieceLayer(t *testing.T) {
 }
 
 // TestHybridGoldenVectors pins the v1+v2 info hashes for fixed inputs against
-// values independently verified by Transmission 4.1.2 (transmission-remote
-// --verify recomputed the v1 piece SHA-1s and the v2 block/Merkle piece-layer
-// from the raw bytes and reported 100% / no error). This guards the hybrid
+// libtorrent 2.1.3: its create_torrent produced the same v1 and v2 info hashes
+// from the raw bytes. This guards the hybrid
 // Merkle construction — especially partial final pieces and non-power-of-two
-// piece counts — against silent regressions. See docs/personal/TODO.md.
+// piece counts — against silent regressions.
 //
-// To regenerate after an intentional format change: rebuild `wl`, run
-// `wl create` on the same bytes, and re-verify with Transmission before
-// updating these constants.
+// To regenerate after an intentional format change: take the new values from
+// an independent implementation hashing the same bytes, never from `wl`.
 func TestHybridGoldenVectors(t *testing.T) {
 	t.Parallel()
 
@@ -109,15 +110,15 @@ func TestHybridGoldenVectors(t *testing.T) {
 			name:     "uniform 1MB / 4 pieces",
 			filename: "data.bin",
 			data:     uniform,
-			wantV1:   "cc1614c7d81dc40154072a8af1394e66b4487eef",
-			wantV2:   "db4ca38f5db211c00c5f547b8846129934fb863bbf311373debfab0b31fc615d",
+			wantV1:   "53973f747d0b905e4bbf652d38b9385b7e73676a",
+			wantV2:   "35e7c313c9d4868221b3d662ab59d4274d2a61b93ae9faa103ae0896ff13e8ae",
 		},
 		{
 			name:     "pattern 700KB / 3 pieces",
 			filename: "det.bin",
 			data:     pattern,
-			wantV1:   "017231f2fc53e409770efce1dc839fed8c98d704",
-			wantV2:   "6edff7059a3fb14c98d9985ec57e220e0ef1976d9e7912f2c5aad86b18089055",
+			wantV1:   "0f951736339f6c1f558151e5911a9f20e052a6c3",
+			wantV2:   "6a497167571d6de2cd5529779458675901ca20e7b702afcdb3dd5b26705d0c3b",
 		},
 	}
 
@@ -210,14 +211,14 @@ func TestCreateStream(t *testing.T) {
 	t.Parallel()
 
 	// Same fixed input as the uniform golden vector — proves the streaming-hash
-	// path is byte-identical to the on-disk path AND matches Transmission.
+	// path is byte-identical to the on-disk path AND matches libtorrent.
 	data := make([]byte, 1_000_000)
 	for i := range data {
 		data[i] = 'A'
 	}
 	const (
-		wantV1 = "cc1614c7d81dc40154072a8af1394e66b4487eef"
-		wantV2 = "db4ca38f5db211c00c5f547b8846129934fb863bbf311373debfab0b31fc615d"
+		wantV1 = "53973f747d0b905e4bbf652d38b9385b7e73676a"
+		wantV2 = "35e7c313c9d4868221b3d662ab59d4274d2a61b93ae9faa103ae0896ff13e8ae"
 	)
 	origin := "https://huggingface.co/org/repo/resolve/main/data.bin"
 
@@ -645,5 +646,191 @@ func TestMagnetLinkEscapesNameAndTrackerRoundTrip(t *testing.T) {
 	}
 	if m.InfoHashV2 != result.InfoHashHex {
 		t.Errorf("InfoHashV2 = %s, want %s", m.InfoHashV2, result.InfoHashHex)
+	}
+}
+
+func TestPadLeavesAreZeroHashes(t *testing.T) {
+	t.Parallel()
+	// BEP 52: leaves past the end of the file are 32 zero bytes, not the hash
+	// of 32 zero bytes.
+	leaf := sha256.Sum256([]byte("block"))
+	tree := buildMerkleTree([][32]byte{leaf, leaf, leaf})
+	if tree[0][3] != ([32]byte{}) {
+		t.Errorf("pad leaf = %x, want 32 zero bytes", tree[0][3])
+	}
+}
+
+// writeTree creates files (slash-separated relative path -> size) under a new
+// directory called name, filled with a per-file byte pattern.
+func writeTree(t *testing.T, name string, sizes map[string]int) string {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), name)
+	for rel, size := range sizes {
+		path := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		data := make([]byte, size)
+		for i := range data {
+			data[i] = byte(i*31 + len(rel))
+		}
+		if err := os.WriteFile(path, data, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+func decodeInfo(t *testing.T, torrentBytes []byte) map[string]interface{} {
+	t.Helper()
+	var meta map[string]interface{}
+	if err := bencode.DecodeBytes(torrentBytes, &meta); err != nil {
+		t.Fatal(err)
+	}
+	return meta["info"].(map[string]interface{})
+}
+
+// v1Layout renders the v1 files list as "path:length" with a "(p)" suffix on
+// BEP 47 pad files.
+func v1Layout(info map[string]interface{}) []string {
+	var layout []string
+	for _, f := range info["files"].([]interface{}) {
+		file := f.(map[string]interface{})
+		var parts []string
+		for _, p := range file["path"].([]interface{}) {
+			parts = append(parts, p.(string))
+		}
+		entry := fmt.Sprintf("%s:%d", strings.Join(parts, "/"), file["length"])
+		if file["attr"] == "p" {
+			entry += "(p)"
+		}
+		layout = append(layout, entry)
+	}
+	return layout
+}
+
+// TestMultiFileV1Layout pins the v1 files list: file-tree (bencode key) order,
+// where directory "a" precedes "a.txt", with a pad file after every file that
+// ends off a piece boundary, and v1 pieces hashed over the zero padding.
+func TestMultiFileV1Layout(t *testing.T) {
+	t.Parallel()
+	const pieceLen = MinPieceLength
+	root := writeTree(t, "ds", map[string]int{
+		"a.txt": 5, "a/b": pieceLen + 1, "c/empty": 0, "d": pieceLen, "e": 100,
+	})
+	result, err := Create(CreateOptions{Path: root, PieceLength: pieceLen, AnnounceURL: "http://t/announce"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := decodeInfo(t, result.TorrentBytes)
+
+	want := []string{
+		"a/b:16385", ".pad/16383:16383(p)",
+		"a.txt:5", ".pad/16379:16379(p)",
+		"c/empty:0",
+		"d:16384",
+		"e:100", ".pad/16284:16284(p)",
+	}
+	if got := v1Layout(info); !slices.Equal(got, want) {
+		t.Fatalf("v1 files = %v, want %v", got, want)
+	}
+
+	var stream []byte
+	for _, f := range info["files"].([]interface{}) {
+		file := f.(map[string]interface{})
+		if file["attr"] == "p" {
+			stream = append(stream, make([]byte, file["length"].(int64))...)
+			continue
+		}
+		path := root
+		for _, p := range file["path"].([]interface{}) {
+			path = filepath.Join(path, p.(string))
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream = append(stream, data...)
+	}
+	var wantPieces []byte
+	for piece := range slices.Chunk(stream, pieceLen) {
+		sum := sha1.Sum(piece)
+		wantPieces = append(wantPieces, sum[:]...)
+	}
+	if info["pieces"].(string) != string(wantPieces) {
+		t.Error("v1 pieces do not match the padded file stream")
+	}
+}
+
+// TestMultiFileGoldenVectors pins hashes against libtorrent 2.1.3: its
+// create_torrent produced the same v1 and v2 info hashes for these bytes.
+func TestMultiFileGoldenVectors(t *testing.T) {
+	t.Parallel()
+	root := writeTree(t, "ds", map[string]int{
+		"a.txt": 5, "a/b": 700_000, "empty": 0, "nested/deep/c.bin": 262144, "z.bin": 300_000,
+	})
+	result, err := Create(CreateOptions{Path: root, PieceLength: 256 * 1024, AnnounceURL: "http://t/announce"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "92626347b4a4e029c757b3db0cd81353d1e04187"; result.InfoHashV1Hex != want {
+		t.Errorf("v1 hash = %s, want %s", result.InfoHashV1Hex, want)
+	}
+	if want := "3cff9cd5f45ccdcf9317b4724197faead8d42ef6773c32e2e9f9237930a7947f"; result.InfoHashHex != want {
+		t.Errorf("v2 hash = %s, want %s", result.InfoHashHex, want)
+	}
+}
+
+func TestAutoPieceLength(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		totalSize int64
+		want      int
+	}{
+		{0, 256 << 10},
+		{512 << 20, 256 << 10},
+		{512<<20 + 1, 512 << 10},
+		{4 << 30, 2 << 20},
+		{32 << 30, 16 << 20},
+		{1 << 40, 16 << 20},
+	}
+	for _, tt := range tests {
+		if got := autoPieceLength(tt.totalSize); got != tt.want {
+			t.Errorf("autoPieceLength(%d) = %d, want %d", tt.totalSize, got, tt.want)
+		}
+	}
+}
+
+// An omitted piece length follows the content size, for directories too.
+func TestCreatePicksPieceLength(t *testing.T) {
+	t.Parallel()
+	root := writeTree(t, "ds", map[string]int{"a": 10, "b": 10})
+	result, err := Create(CreateOptions{Path: root, AnnounceURL: "http://t/announce"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := decodeInfo(t, result.TorrentBytes)["piece length"].(int64); got != 256<<10 {
+		t.Errorf("piece length = %d, want %d", got, 256<<10)
+	}
+
+	// The stream path sizes from the declared length; the reader is short, so
+	// it must fail rather than hash a truncated body.
+	_, err = CreateStream(CreateOptions{AnnounceURL: "http://t/announce"}, strings.NewReader("short"), 1<<30, "f")
+	if err == nil {
+		t.Error("expected error for a stream shorter than its declared size")
+	}
+}
+
+// A directory holding a single file gets no pad, matching libtorrent: there is
+// no following file to align.
+func TestSingleFileDirectoryHasNoPad(t *testing.T) {
+	t.Parallel()
+	root := writeTree(t, "ds", map[string]int{"only.bin": 100})
+	result, err := Create(CreateOptions{Path: root, AnnounceURL: "http://t/announce"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := v1Layout(decodeInfo(t, result.TorrentBytes)); !slices.Equal(got, []string{"only.bin:100"}) {
+		t.Errorf("v1 files = %v, want only.bin with no pad", got)
 	}
 }

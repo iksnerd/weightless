@@ -206,6 +206,8 @@ Register or update a torrent entry. Upserts on `info_hash` conflict (updates all
 - `400` — Missing required fields or invalid JSON
 - `401` — Missing/wrong API key (only when `REGISTRY_KEY` is set)
 
+A blocked hash, whether given or computed from `torrent_data`, is refused with `410`.
+
 **Max body size:** 1MB
 
 ```bash
@@ -257,6 +259,7 @@ Download the `.torrent` file associated with a registered hash.
 - `200` — Binary `.torrent` file with `Content-Type: application/x-bittorrent`
 - `400` — Missing info_hash
 - `404` — Torrent file not found
+- `410` — The torrent has been taken down
 
 ```bash
 curl -L "http://localhost:8080/api/registry/torrent?info_hash=bf1a33cb..." -o myfile.torrent
@@ -294,6 +297,8 @@ curl "http://localhost:8080/api/registry/meta?info_hash=bf1a33cb..."
   ]
 }
 ```
+
+BEP 47 pad files are left out of `files` and `total_size`. `piece_count` is the torrent's v1 piece count, which covers the padding, so for multi-file torrents it can exceed `total_size / piece_length` rounded up.
 
 ---
 
@@ -334,6 +339,61 @@ tracker_registered_torrents 5
 # HELP tracker_swarms_total Total number of active swarms
 tracker_swarms_total 4
 ```
+
+---
+
+## Hub: repositories and revisions
+
+A repository `publisher/name` (type `model` or `dataset`) is a chain of immutable, signed revisions, each referencing a registry entry. Publisher names match `^[a-z0-9][a-z0-9-]{1,38}$`; repository names match `^[a-z0-9][a-z0-9._-]{1,95}$` and may not contain `..`. All four endpoints are rate limited like the registry. Errors are plain text. Request bodies must be a single JSON object with known fields only.
+
+### Revision object
+
+```typescript
+interface Revision {
+  id: string;            // hex SHA-256 of the signing input
+  publisher: string;
+  repo: string;
+  type: "model" | "dataset";
+  parent: string;        // previous revision id, "" for the first
+  info_hash: string;     // v2, 64 hex, SHA-256 of the info dict
+  v1_info_hash?: string; // 40 hex, SHA-1 of the info dict; required to publish
+  message: string;       // UTF-8, <= 1024 bytes, no control characters except \n and \t
+  created_at: number;    // Unix seconds, chosen by the publisher
+  signature: string;     // 128 hex, Ed25519 over the signing input
+}
+```
+
+**Signing input:** the ASCII bytes `weightless:revision:v1` followed by the bencoded dictionary with keys `alg` (`"ed25519"`), `created_at` (integer), `info_hash` (32 raw bytes), `message`, `parent` (hex string or empty), `pub` (32 raw bytes), `publisher`, `repo`, `type`, `v` (integer `1`), `v1_info_hash` (20 raw bytes, omitted if empty).
+
+### `POST /api/hub/publishers`
+
+Requires `X-Weightless-Key`. Unlike the registry, it is refused when `REGISTRY_KEY` is unset. Body (max 1 KiB): `{"name": "acme", "public_key": "<64 hex>"}`.
+
+`201` created · `400` invalid · `401` wrong key · `403` `REGISTRY_KEY` unset · `409` name taken (keys cannot be replaced)
+
+### `POST /api/hub/repos/{publisher}/{name}/revisions`
+
+Body (max about 22 MiB): a Revision plus `torrent`, the base64 `.torrent` file (max 16 MiB decoded). No API key: the signature is the authorization. The torrent's info dict must hash to the signed `info_hash` and `v1_info_hash`. The hub registers it in the same transaction, as `publisher/name`; if the hash is already registered, that entry's name, publisher and other metadata are left as they are. Only the info dict is covered by the signature: announce URLs, web seeds and piece layers are not. The first revision (`parent: ""`) creates the repository and fixes its type. `parent` must equal the current head; this is checked and the head moved in one transaction.
+
+`201` `{"id": "..."}` · `400` malformed · `403` bad signature or id · `404` unknown publisher · `409` parent is not the head, or type differs (the message carries the head) · `410` info hash is blocked · `422` torrent missing, malformed or not matching the signed hashes, or the existing registry entry has a different `v1_info_hash`
+
+### `GET /api/hub/repos/{publisher}/{name}?limit=20&offset=0`
+
+`limit` 1-100, default 20. `history` is newest first; `total` counts all revisions.
+
+```json
+{"publisher": "acme", "name": "tiny", "type": "model", "public_key": "...", "head": "...", "total": 2, "history": []}
+```
+
+`200` · `400` invalid name or paging · `404` unknown repository
+
+A revision whose `info_hash` or `v1_info_hash` is blocked appears in `history` with `"blocked": true`, its `id`, `parent` and `created_at`, and empty content fields. It may still be the head, and a new revision can follow it.
+
+### `GET /api/hub/repos/{publisher}/{name}/revisions/{id}`
+
+The Revision plus `public_key`. `200` · `400` · `404` · `410` taken down
+
+Clients must not trust `public_key` or the revision on the server's word: verify the signature and pin the key (see `wl pull` in [CLI_SPEC.md](CLI_SPEC.md)).
 
 ---
 

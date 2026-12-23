@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,16 +19,21 @@ import (
 )
 
 const (
-	BlockSize          = 16384      // 16 KiB — BEP 52 fixed block size for Merkle trees
-	DefaultPieceLength = 256 * 1024 // 256 KiB
-	MinPieceLength     = 16 * 1024  // 16 KiB per BEP 52
+	BlockSize      = 16384     // 16 KiB — BEP 52 fixed block size for Merkle trees
+	MinPieceLength = 16 * 1024 // 16 KiB per BEP 52
+
+	// Bounds for the automatically chosen piece length. The count target keeps
+	// large content's .torrent under the 16 MiB parse limit.
+	minAutoPieceLength = 256 * 1024
+	maxAutoPieceLength = 16 * 1024 * 1024
+	targetMaxPieces    = 2048
 )
 
 // CreateOptions configures torrent creation.
 type CreateOptions struct {
 	Path        string   // file or directory to torrent
 	Name        string   // torrent name (defaults to basename of Path)
-	PieceLength int      // must be power of 2, >= MinPieceLength
+	PieceLength int      // power of 2, >= MinPieceLength; 0 picks one from the content size
 	AnnounceURL string   // tracker announce URL
 	Private     bool     // if true, disables DHT/PEX (BEP 27)
 	Comment     string   // optional comment
@@ -57,14 +63,11 @@ type fileResult struct {
 // Create builds a hybrid BitTorrent v1+v2 (BEP 52) .torrent file.
 // Hybrid format is required for compatibility with Transmission 4.x and most clients.
 func Create(opts CreateOptions) (*CreateResult, error) {
-	if opts.PieceLength == 0 {
-		opts.PieceLength = DefaultPieceLength
-	}
 	if opts.AnnounceURL == "" {
 		return nil, fmt.Errorf("announce URL is required")
 	}
-	if opts.PieceLength < MinPieceLength || !isPowerOfTwo(opts.PieceLength) {
-		return nil, fmt.Errorf("piece length must be a power of 2 and >= %d, got %d", MinPieceLength, opts.PieceLength)
+	if err := validatePieceLength(opts.PieceLength); err != nil {
+		return nil, err
 	}
 	if err := validateWebSeeds(opts.WebSeeds); err != nil {
 		return nil, err
@@ -86,6 +89,9 @@ func Create(opts CreateOptions) (*CreateResult, error) {
 	if info.IsDir() {
 		err = buildDirHybrid(infoDict, pieceLayers, opts)
 	} else {
+		if opts.PieceLength == 0 {
+			opts.PieceLength = autoPieceLength(info.Size())
+		}
 		err = buildSingleFileHybrid(infoDict, pieceLayers, opts)
 	}
 	if err != nil {
@@ -93,6 +99,24 @@ func Create(opts CreateOptions) (*CreateResult, error) {
 	}
 
 	return finalize(opts, infoDict, pieceLayers)
+}
+
+// validatePieceLength accepts 0 (choose automatically) or a BEP 52 length.
+func validatePieceLength(pieceLen int) error {
+	if pieceLen != 0 && (pieceLen < MinPieceLength || !isPowerOfTwo(pieceLen)) {
+		return fmt.Errorf("piece length must be a power of 2 and >= %d, got %d", MinPieceLength, pieceLen)
+	}
+	return nil
+}
+
+// autoPieceLength returns the smallest piece length in the automatic range that
+// keeps totalSize within targetMaxPieces, or the maximum for larger content.
+func autoPieceLength(totalSize int64) int {
+	pieceLen := minAutoPieceLength
+	for pieceLen < maxAutoPieceLength && totalSize > int64(pieceLen)*targetMaxPieces {
+		pieceLen *= 2
+	}
+	return pieceLen
 }
 
 // validateWebSeeds checks each web seed is an absolute http(s) URL.
@@ -111,14 +135,11 @@ func validateWebSeeds(seeds []string) error {
 // to torrentify a remote origin (e.g. a Hugging Face / Kaggle URL): the bytes
 // are read once to compute hashes, and the origin URL is carried as a web seed.
 func CreateStream(opts CreateOptions, r io.Reader, size int64, name string) (*CreateResult, error) {
-	if opts.PieceLength == 0 {
-		opts.PieceLength = DefaultPieceLength
-	}
 	if opts.AnnounceURL == "" {
 		return nil, fmt.Errorf("announce URL is required")
 	}
-	if opts.PieceLength < MinPieceLength || !isPowerOfTwo(opts.PieceLength) {
-		return nil, fmt.Errorf("piece length must be a power of 2 and >= %d, got %d", MinPieceLength, opts.PieceLength)
+	if err := validatePieceLength(opts.PieceLength); err != nil {
+		return nil, err
 	}
 	if size <= 0 {
 		return nil, fmt.Errorf("stream size must be known and positive, got %d", size)
@@ -130,7 +151,10 @@ func CreateStream(opts CreateOptions, r io.Reader, size int64, name string) (*Cr
 		return nil, err
 	}
 
-	fr, err := hashReaderHybrid(r, size, opts.PieceLength)
+	if opts.PieceLength == 0 {
+		opts.PieceLength = autoPieceLength(size)
+	}
+	fr, err := hashReaderHybrid(r, size, opts.PieceLength, false)
 	if err != nil {
 		return nil, fmt.Errorf("hash stream: %w", err)
 	}
@@ -201,7 +225,7 @@ func finalize(opts CreateOptions, infoDict *orderedDict, pieceLayers map[string]
 
 // buildSingleFileHybrid populates the info dict for a single-file hybrid torrent.
 func buildSingleFileHybrid(infoDict *orderedDict, pieceLayers map[string]string, opts CreateOptions) error {
-	fr, err := hashFileHybrid(opts.Path, opts.PieceLength)
+	fr, err := hashFileHybrid(opts.Path, opts.PieceLength, false)
 	if err != nil {
 		return err
 	}
@@ -239,34 +263,32 @@ func populateSingleFileInfo(infoDict *orderedDict, pieceLayers map[string]string
 		infoDict.set("private", 1)
 	}
 
-	if len(fr.pieceLayerHash) > 0 {
-		rootStr := fr.v2Entry["pieces root"].(string)
-		var concat []byte
-		for _, h := range fr.pieceLayerHash {
-			concat = append(concat, h[:]...)
-		}
-		pieceLayers[rootStr] = string(concat)
-	}
+	addPieceLayer(pieceLayers, fr)
 
 	return nil
 }
 
 // buildDirHybrid populates the info dict for a multi-file hybrid torrent.
+//
+// v1 and v2 must describe the same layout: the v1 files list follows the v2
+// file tree's order, and with more than one file, every file ending off a piece
+// boundary (the last one included) is followed by a BEP 47 pad file, so each
+// file starts on a piece.
 func buildDirHybrid(infoDict *orderedDict, pieceLayers map[string]string, opts CreateOptions) error {
 	fileTree := make(map[string]interface{})
 	var v1Files []map[string]interface{}
 	var allV1Pieces []byte
-
-	// For v1 multi-file, we need to hash pieces across file boundaries.
-	// We concatenate all file data and hash piece_length chunks with SHA-1.
-	// We also collect the v2 per-file Merkle data separately.
 
 	type fileInfo struct {
 		relPath string
 		absPath string
 	}
 	var files []fileInfo
+	var totalSize int64
 
+	// Walk visits each directory's names in byte order, which is the order of
+	// the bencoded file tree. Sorting the joined paths would not be: it puts
+	// "a.txt" before "a/b".
 	err := filepath.Walk(opts.Path, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
@@ -279,6 +301,7 @@ func buildDirHybrid(infoDict *orderedDict, pieceLayers map[string]string, opts C
 			return err
 		}
 		files = append(files, fileInfo{relPath: relPath, absPath: path})
+		totalSize += info.Size()
 		return nil
 	})
 	if err != nil {
@@ -288,88 +311,39 @@ func buildDirHybrid(infoDict *orderedDict, pieceLayers map[string]string, opts C
 	if len(files) == 0 {
 		return fmt.Errorf("no files found in directory: %s", opts.Path)
 	}
-
-	// Sort files for deterministic ordering
-	sort.Slice(files, func(i, j int) bool {
-		return files[i].relPath < files[j].relPath
-	})
-
-	// v1: SHA-1 hash across concatenated file data in piece_length chunks
-	sha1Hasher := sha1.New()
-	sha1BytesInPiece := 0
-
-	for _, fi := range files {
-		// v2: per-file Merkle hashing
-		fr, err := hashFileHybrid(fi.absPath, opts.PieceLength)
-		if err != nil {
-			return err
-		}
-
-		// v2 file tree
-		parts := strings.Split(filepath.ToSlash(fi.relPath), "/")
-		insertFileEntry(fileTree, parts, fr.v2Entry)
-
-		// v2 piece layers
-		if len(fr.pieceLayerHash) > 0 {
-			rootStr := fr.v2Entry["pieces root"].(string)
-			var concat []byte
-			for _, h := range fr.pieceLayerHash {
-				concat = append(concat, h[:]...)
-			}
-			pieceLayers[rootStr] = string(concat)
-		}
-
-		// v1 files list
-		pathParts := strings.Split(filepath.ToSlash(fi.relPath), "/")
-		v1File := map[string]interface{}{
-			"length": int(fr.size),
-			"path":   pathParts,
-		}
-		v1Files = append(v1Files, v1File)
-
-		// v1 piece hashing: read file and feed into running SHA-1 hasher
-		f, err := os.Open(fi.absPath)
-		if err != nil {
-			return err
-		}
-		buf := make([]byte, 32*1024)
-		for {
-			n, err := f.Read(buf)
-			if n > 0 {
-				remaining := n
-				offset := 0
-				for remaining > 0 {
-					spaceInPiece := opts.PieceLength - sha1BytesInPiece
-					toWrite := remaining
-					if toWrite > spaceInPiece {
-						toWrite = spaceInPiece
-					}
-					sha1Hasher.Write(buf[offset : offset+toWrite])
-					sha1BytesInPiece += toWrite
-					offset += toWrite
-					remaining -= toWrite
-
-					if sha1BytesInPiece == opts.PieceLength {
-						allV1Pieces = append(allV1Pieces, sha1Hasher.Sum(nil)...)
-						sha1Hasher.Reset()
-						sha1BytesInPiece = 0
-					}
-				}
-			}
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				f.Close()
-				return err
-			}
-		}
-		f.Close()
+	if opts.PieceLength == 0 {
+		opts.PieceLength = autoPieceLength(totalSize)
 	}
 
-	// Flush last partial piece
-	if sha1BytesInPiece > 0 {
-		allV1Pieces = append(allV1Pieces, sha1Hasher.Sum(nil)...)
+	// A lone file has no successor to align, so it is not padded (libtorrent
+	// writes it the same way).
+	isPadded := len(files) > 1
+
+	for _, fi := range files {
+		fr, err := hashFileHybrid(fi.absPath, opts.PieceLength, isPadded)
+		if err != nil {
+			return err
+		}
+
+		parts := strings.Split(filepath.ToSlash(fi.relPath), "/")
+
+		// v2 file tree
+		insertFileEntry(fileTree, parts, fr.v2Entry)
+		addPieceLayer(pieceLayers, fr)
+
+		// v1 files list and pieces
+		v1Files = append(v1Files, map[string]interface{}{
+			"length": int(fr.size),
+			"path":   parts,
+		})
+		if padLen := padLength(fr.size, opts.PieceLength); isPadded && padLen > 0 {
+			v1Files = append(v1Files, map[string]interface{}{
+				"attr":   "p",
+				"length": padLen,
+				"path":   []string{".pad", strconv.Itoa(padLen)},
+			})
+		}
+		allV1Pieces = append(allV1Pieces, fr.v1PiecesSHA1...)
 	}
 
 	// v2 fields
@@ -395,8 +369,25 @@ func buildDirHybrid(infoDict *orderedDict, pieceLayers map[string]string, opts C
 	return nil
 }
 
+// padLength is the number of zero bytes that bring size up to a piece boundary.
+func padLength(size int64, pieceLen int) int {
+	return int((int64(pieceLen) - size%int64(pieceLen)) % int64(pieceLen))
+}
+
+// addPieceLayer records a multi-piece file's v2 piece hashes under its root.
+func addPieceLayer(pieceLayers map[string]string, fr *fileResult) {
+	if len(fr.pieceLayerHash) == 0 {
+		return
+	}
+	var concat []byte
+	for _, h := range fr.pieceLayerHash {
+		concat = append(concat, h[:]...)
+	}
+	pieceLayers[fr.v2Entry["pieces root"].(string)] = string(concat)
+}
+
 // hashFileHybrid reads a file and produces both v1 (SHA-1 pieces) and v2 (Merkle tree) data.
-func hashFileHybrid(path string, pieceLen int) (*fileResult, error) {
+func hashFileHybrid(path string, pieceLen int, padToPiece bool) (*fileResult, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -408,13 +399,14 @@ func hashFileHybrid(path string, pieceLen int) (*fileResult, error) {
 		return nil, err
 	}
 
-	return hashReaderHybrid(f, info.Size(), pieceLen)
+	return hashReaderHybrid(f, info.Size(), pieceLen, padToPiece)
 }
 
 // hashReaderHybrid computes the hybrid v1+v2 hashes for a single file of known
 // size streamed from r. r is read exactly once (no seeking, nothing persisted),
-// so it works for an HTTP body just as well as a local file.
-func hashReaderHybrid(r io.Reader, size int64, pieceLen int) (*fileResult, error) {
+// so it works for an HTTP body just as well as a local file. padToPiece hashes
+// the last v1 piece as if zero-filled, for a file followed by a BEP 47 pad.
+func hashReaderHybrid(r io.Reader, size int64, pieceLen int, padToPiece bool) (*fileResult, error) {
 	if size == 0 {
 		return &fileResult{
 			size:    0,
@@ -429,9 +421,11 @@ func hashReaderHybrid(r io.Reader, size int64, pieceLen int) (*fileResult, error
 	var v1Pieces []byte
 	sha1Hasher := sha1.New()
 	bytesInPiece := 0
+	var bytesRead int64
 
 	for {
 		n, err := io.ReadFull(r, buf)
+		bytesRead += int64(n)
 		if n > 0 {
 			// v2: SHA-256 of each 16KiB block
 			blockHashes = append(blockHashes, sha256.Sum256(buf[:n]))
@@ -453,8 +447,17 @@ func hashReaderHybrid(r io.Reader, size int64, pieceLen int) (*fileResult, error
 		}
 	}
 
+	// A truncated download ends like a clean EOF; hashing it would produce a
+	// torrent no content can satisfy.
+	if bytesRead != size {
+		return nil, fmt.Errorf("read %d bytes, expected %d", bytesRead, size)
+	}
+
 	// Flush last partial v1 piece
 	if bytesInPiece > 0 {
+		if padToPiece {
+			sha1Hasher.Write(make([]byte, pieceLen-bytesInPiece))
+		}
 		v1Pieces = append(v1Pieces, sha1Hasher.Sum(nil)...)
 	}
 
@@ -510,12 +513,9 @@ func buildMerkleTree(leaves [][32]byte) [][][32]byte {
 	}
 
 	target := nextPowerOfTwo(len(leaves))
-	zeroHash := sha256.Sum256(make([]byte, 32))
+	// BEP 52: leaves past the end of the file stay 32 zero bytes.
 	padded := make([][32]byte, target)
 	copy(padded, leaves)
-	for i := len(leaves); i < target; i++ {
-		padded[i] = zeroHash
-	}
 
 	var levels [][][32]byte
 	levels = append(levels, padded)

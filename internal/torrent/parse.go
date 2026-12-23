@@ -32,6 +32,20 @@ type TorrentMeta struct {
 type FileEntry struct {
 	Path   string `json:"path"`
 	Length int64  `json:"length"`
+	// Padding marks a BEP 47 pad file: Length zero bytes that occupy v1 piece
+	// space but are not content and are never written to disk.
+	Padding bool `json:"-"`
+}
+
+// ContentFiles returns Files without the pad files.
+func (m TorrentMeta) ContentFiles() []FileEntry {
+	var files []FileEntry
+	for _, f := range m.Files {
+		if !f.Padding {
+			files = append(files, f)
+		}
+	}
+	return files
 }
 
 // Parse decodes a bencoded .torrent file into display-friendly metadata.
@@ -95,6 +109,9 @@ func parseInfoMap(info map[string]interface{}) (TorrentMeta, error) {
 		meta.PieceCount = len(meta.Pieces) / 20
 	}
 
+	// Bytes covered by the v1 pieces: the content plus any pad files.
+	var paddingSize int64
+
 	// Single file
 	if length, ok := info["length"].(int64); ok {
 		path, err := safeJoin([]string{meta.Name})
@@ -113,9 +130,16 @@ func parseInfoMap(info map[string]interface{}) (TorrentMeta, error) {
 				continue
 			}
 			fe := FileEntry{}
+			if attr, ok := dict["attr"].(string); ok {
+				fe.Padding = strings.Contains(attr, "p")
+			}
 			if l, ok := dict["length"].(int64); ok {
 				fe.Length = l
-				meta.TotalSize += l
+				if fe.Padding {
+					paddingSize += l
+				} else {
+					meta.TotalSize += l
+				}
 			}
 			if pathParts, ok := dict["path"].([]interface{}); ok {
 				var parts []string
@@ -148,19 +172,21 @@ func parseInfoMap(info map[string]interface{}) (TorrentMeta, error) {
 		}
 	}
 
+	pieceSpaceSize := meta.TotalSize + paddingSize
+
 	// Cross-check the v1 pieces string against the declared layout. A
 	// mismatch means the piece-to-file offset math would be wrong downstream.
 	if meta.Pieces != nil && meta.PieceLength > 0 && len(meta.Files) > 0 {
-		want := int((meta.TotalSize + int64(meta.PieceLength) - 1) / int64(meta.PieceLength))
+		want := int((pieceSpaceSize + int64(meta.PieceLength) - 1) / int64(meta.PieceLength))
 		if meta.PieceCount != want {
 			return TorrentMeta{}, fmt.Errorf("pieces count %d does not match total size %d / piece length %d (want %d)",
-				meta.PieceCount, meta.TotalSize, meta.PieceLength, want)
+				meta.PieceCount, pieceSpaceSize, meta.PieceLength, want)
 		}
 	}
 
 	// Re-calculate piece count if not set by v1 pieces string
-	if meta.PieceCount == 0 && meta.PieceLength > 0 && meta.TotalSize > 0 {
-		meta.PieceCount = int((meta.TotalSize + int64(meta.PieceLength) - 1) / int64(meta.PieceLength))
+	if meta.PieceCount == 0 && meta.PieceLength > 0 && pieceSpaceSize > 0 {
+		meta.PieceCount = int((pieceSpaceSize + int64(meta.PieceLength) - 1) / int64(meta.PieceLength))
 	}
 
 	return meta, nil

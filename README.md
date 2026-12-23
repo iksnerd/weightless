@@ -73,6 +73,10 @@ go build -o wl ./cmd/wl/
 | `/api/registry/search` | GET | Search registry by name, category, publisher, tags |
 | `/api/registry/torrent` | GET | Download .torrent file by info_hash |
 | `/api/registry/meta` | GET | Pre-parsed JSON metadata (file tree, piece info, total size) |
+| `/api/hub/publishers` | POST | Create a publisher (requires `REGISTRY_KEY`) |
+| `/api/hub/repos/{publisher}/{name}` | GET | Repository head and paginated history |
+| `/api/hub/repos/{publisher}/{name}/revisions` | POST | Publish a signed revision |
+| `/api/hub/repos/{publisher}/{name}/revisions/{id}` | GET | One revision |
 | `/metrics` | GET | Prometheus metrics (swarms, peers, request counts) |
 | `/health` | GET | DB health check |
 
@@ -80,29 +84,31 @@ See [docs/API_SPEC.md](docs/API_SPEC.md) for full request/response documentation
 
 ## `wl` CLI
 
-The `wl` CLI creates and downloads torrents. `wl create` registers data with the tracker; `wl get` downloads it from the P2P swarm; `wl version` prints the build version.
+The `wl` CLI creates, downloads and seeds torrents. `wl create` registers data with the tracker; `wl get` downloads it from the P2P swarm; `wl seed` serves data you already have; `wl keygen`, `wl publish` and `wl pull` work with [hub repositories](#hub-repositories); `wl version` prints the build version.
 
 ### Install
 
-**From source (requires Go 1.25+):**
+**From source (requires Go 1.26.12+):**
 ```bash
-go build -o wl ./cmd/wl/
+CGO_ENABLED=0 go build -o wl ./cmd/wl/
 sudo mv wl /usr/local/bin/   # optional: make it available system-wide
 ```
+
+`CGO_ENABLED=0` matters: with cgo on (the default for native builds), the BitTorrent library links its C++ uTP and C SQLite code.
 
 **Cross-compile for distribution:**
 ```bash
 # macOS ARM
-GOOS=darwin GOARCH=arm64 go build -o wl-darwin-arm64 ./cmd/wl/
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o wl-darwin-arm64 ./cmd/wl/
 
 # macOS Intel
-GOOS=darwin GOARCH=amd64 go build -o wl-darwin-amd64 ./cmd/wl/
+CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -o wl-darwin-amd64 ./cmd/wl/
 
 # Linux
-GOOS=linux GOARCH=amd64 go build -o wl-linux-amd64 ./cmd/wl/
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o wl-linux-amd64 ./cmd/wl/
 
 # Windows
-GOOS=windows GOARCH=amd64 go build -o wl-windows-amd64.exe ./cmd/wl/
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o wl-windows-amd64.exe ./cmd/wl/
 ```
 
 ### `wl create` — Register data
@@ -113,7 +119,8 @@ wl create [flags] <path>
 Flags:
   --name          Display name (default: basename of path)
   --tracker       Tracker base URL (default: http://localhost:8080)
-  --piece-length  Piece size in bytes, power of 2 (default: 262144)
+  --piece-length  Piece size in bytes, power of 2 (default: chosen from the
+                  content size, 256 KiB to 16 MiB)
   --api-key       API key for authenticated registration
   --private       Disable DHT/PEX (make tracker the sole authority)
   --description   Description of the dataset/model
@@ -159,6 +166,7 @@ Flags:
   --output        Output directory (default: current directory)
   --user-id       User ID for passkey auth (or set WL_USER_ID env)
   --secret        Tracker secret for passkey signing (or set TRACKER_SECRET env)
+  --seed          Keep seeding after the download until interrupted
 ```
 
 ```bash
@@ -169,7 +177,40 @@ wl get "magnet:?xt=urn:btih:abc123...&dn=My-Dataset&tr=http://tracker:8080/annou
 wl get --user-id alice "magnet:?xt=urn:btih:abc123..."
 ```
 
-Resolves the magnet link, fetches metadata from the tracker (fast path), then downloads pieces from the P2P swarm with SHA-1 verification. Supports concurrent multi-peer downloads.
+Resolves the magnet link, fetches metadata from the tracker (or from peers), then downloads from the swarm and any web seeds, verifying every piece. Running it again resumes a partial download.
+
+### `wl seed` — Serve data you already have
+
+```
+wl seed [flags] <torrent-file> <data-path>
+```
+
+`<data-path>` is the file of a single-file torrent, or the directory holding the files of a multi-file one. The data is verified first and never modified.
+
+```bash
+wl seed model.safetensors.torrent ./model.safetensors
+```
+
+## Hub repositories
+
+A repository (`publisher/name`, type `model` or `dataset`) is a chain of signed, immutable revisions, each pointing at a registered torrent.
+
+```bash
+# Once per publisher: create a key, then have the operator register the public key.
+wl keygen
+curl -X POST http://localhost:8080/api/hub/publishers \
+  -H "X-Weightless-Key: $REGISTRY_KEY" \
+  -d '{"name":"acme","public_key":"<hex printed by wl keygen>"}'
+
+# Publish (creates the torrent, signs the revision; no REGISTRY_KEY needed).
+wl publish --type model --message "first release" ./weights acme/tiny-model
+
+# Download the latest revision, or a specific one.
+wl pull acme/tiny-model
+wl pull acme/tiny-model@<revision-id>
+```
+
+`wl pull` verifies the publisher's signature and the torrent's info hashes before downloading, pins the publisher's key on first use, and refuses a head that no longer descends from the last one it pulled. A valid signature shows that the holder of that key published the revision, not who that holder is. Publishing does not seed: add the written `.torrent` to a BitTorrent client.
 
 ## Environment Variables
 
@@ -180,7 +221,7 @@ Resolves the magnet link, fetches metadata from the tracker (fast path), then do
 | `PORT` | `8080` | HTTP listen port |
 | `DB_PATH` | `./weightless.db` | SQLite database path |
 | `MAX_PEERS` | `50` | Max peers returned per announce |
-| `REGISTRY_KEY` | _(unset)_ | If set, POST and DELETE on `/api/registry` require the `X-Weightless-Key` header. Read per request, so `.env.local` works. |
+| `REGISTRY_KEY` | _(unset)_ | If set, POST and DELETE on `/api/registry` require the `X-Weightless-Key` header. Creating a hub publisher always requires it, and is refused while it is unset. Read per request, so `.env.local` works. |
 | `TRACKER_SECRET` | _(unset)_ | If set, enables HMAC-SHA256 passkey auth on `/announce` |
 | `OPEN_TRACKER` | `false` | If `true`, accepts announces for any info_hash (disables registry-only check) |
 | `HUB_URL` | _(unset)_ | If set, periodically syncs per-user upload/download deltas to this URL (see [USAGE_SYNC_SPEC.md](docs/USAGE_SYNC_SPEC.md)). Unset means usage deltas accumulate in RAM only. |
@@ -197,6 +238,7 @@ Resolves the magnet link, fetches metadata from the tracker (fast path), then do
 | `TRACKER_SECRET` | _(unset)_ | Shared secret for signing passkeys (overridden by `--secret` flag) |
 | `WL_SOURCE` | _(unset)_ | Source tag injected into torrent info dict |
 | `WL_CREATED_BY` | _(unset)_ | "Created by" field in torrent metadata |
+| `WL_CONFIG_DIR` | OS config dir + `weightless` | Holds the publisher private key and pinned publisher keys |
 
 ## Key Design Decisions
 

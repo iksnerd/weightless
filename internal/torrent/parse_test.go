@@ -79,8 +79,8 @@ func TestParseDirectory(t *testing.T) {
 	if meta.TotalSize != 8 {
 		t.Errorf("expected size 8, got %d", meta.TotalSize)
 	}
-	if len(meta.Files) != 2 {
-		t.Errorf("expected 2 files, got %d", len(meta.Files))
+	if len(meta.ContentFiles()) != 2 {
+		t.Errorf("expected 2 files, got %d", len(meta.ContentFiles()))
 	}
 }
 
@@ -504,4 +504,29 @@ func TestVerifyInfoHash(t *testing.T) {
 			t.Error("expected substituted metadata to fail verification")
 		}
 	})
+}
+
+func TestParsePadFiles(t *testing.T) {
+	info := map[string]interface{}{
+		"name": "ds", "piece length": int64(MinPieceLength), "pieces": strings.Repeat("\x00", 40),
+		"files": []interface{}{
+			map[string]interface{}{"length": int64(10), "path": []interface{}{"a"}},
+			map[string]interface{}{"attr": "p", "length": int64(MinPieceLength - 10), "path": []interface{}{".pad", "16374"}},
+			map[string]interface{}{"attr": "x", "length": int64(1), "path": []interface{}{"b"}},
+		},
+	}
+	meta, err := Parse(encodeInfoTorrent(t, info))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.TotalSize != 11 {
+		t.Errorf("total size = %d, want 11 (padding excluded)", meta.TotalSize)
+	}
+	// Files keeps the pad entry: its length is part of the v1 piece offsets.
+	if len(meta.Files) != 3 || !meta.Files[1].Padding || meta.Files[0].Padding || meta.Files[2].Padding {
+		t.Errorf("files = %+v, want only the middle entry marked as padding", meta.Files)
+	}
+	if content := meta.ContentFiles(); len(content) != 2 || content[0].Path != "a" || content[1].Path != "b" {
+		t.Errorf("content files = %+v, want a and b", content)
+	}
 }

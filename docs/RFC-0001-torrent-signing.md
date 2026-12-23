@@ -245,10 +245,12 @@ Versioning is by the statement `v` field; a future `v: 2` can add statement keys
 
 ## Reference implementation
 
-None of the following is built yet. All are proposed, and are listed here to keep the
+Only items marked shipped are built. The rest are proposed, and are listed here to keep the
 proposed/shipped line bright:
 
-- **Proposed:** `wl keygen` to generate an Ed25519 keypair.
+- **Shipped:** `wl keygen` generates an Ed25519 key (`cmd/wl/hub.go`). Hub revision
+  signatures (`internal/hub`) use their own domain prefix and are not the torrent signature
+  specified here.
 - **Proposed:** `wl create --sign` to compute and attach a signature (registry + optional
   in-torrent).
 - **Proposed:** signature verification in `wl get`, before and/or after download.
