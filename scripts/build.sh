@@ -5,6 +5,6 @@ echo "Building Weightless Tracker..."
 go build -o weightless ./cmd/tracker/
 
 echo "Building Weightless CLI (wl)..."
-go build -o wl ./cmd/wl/
+CGO_ENABLED=0 go build -o wl ./cmd/wl/
 
 echo "Build complete."
