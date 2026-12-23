@@ -163,14 +163,14 @@ Flags go before the arguments. `<config>` is `WL_CONFIG_DIR`, or `weightless` un
 
 **`publish`** flags: `--tracker`, `--key`, `--type model|dataset` (required for a new repository), `--message` (at most 1024 bytes), `--piece-length` (`--user-id` and `--secret` are accepted and ignored). It reads the repository head, builds the hybrid torrent, writes `<name>.torrent` to the current directory, then signs a revision whose parent is that head and sends both; the hub registers the torrent. No `REGISTRY_KEY` is needed. The torrent must be at most 16 MiB: raise `--piece-length` for large content. If someone else published in between, the hub answers 409: run it again. It does not seed.
 
-**`mirror`** publishes a public Hugging Face repository as a revision, with Hugging Face as its web seed, so it can be pulled while nobody seeds. Flags: `--dataset` (the source is a dataset), `--revision` (branch, tag or commit, default `main`), `--dir` (keep the files; default is a temporary directory that is removed), `--tracker`, `--key`, `--message` (default: the source and commit), `--piece-length`. `HF_ENDPOINT` replaces `https://huggingface.co`.
+**`mirror`** publishes a public Hugging Face or ModelScope repository as a revision, with that host as its web seed, so it can be pulled while nobody seeds. Flags: `--from` (`huggingface`, the default, or `modelscope`), `--dataset` (the source is a dataset), `--revision` (branch, tag or commit; default `main` on Hugging Face, `master` on ModelScope), `--dir` (keep the files; default is a temporary directory that is removed), `--tracker`, `--key`, `--message` (default: the source and commit), `--piece-length`. `HF_ENDPOINT` replaces `https://huggingface.co`, and `MODELSCOPE_ENDPOINT` replaces `https://modelscope.cn`.
 
-It downloads every file of one commit and checks each against the size and hash Hugging Face lists (SHA-256 for LFS files, the git blob ID for others), then publishes as `publish` does, writing `<name>.torrent`. The torrent is named after the commit, so that the web seed `https://huggingface.co/[datasets/]ORG/REPO/resolve/` yields the file URLs.
+It downloads every file of one commit and checks each against the size and hash the host lists (SHA-256, or the git blob ID for Hugging Face files outside LFS), then publishes as `publish` does, writing `<name>.torrent`. The torrent is named after the commit, so that the web seed yields the file URLs: `https://huggingface.co/[datasets/]ORG/REPO/resolve/`, or `https://modelscope.cn/{models|datasets}/ORG/REPO/resolve/`.
 
 - Private and gated repositories are refused: the web seed is fetched without a token.
 - With `--dir`, files that already match are not downloaded again. The directory must hold nothing else, because everything in it goes into the torrent.
 - Running it again for the same commit publishes another revision.
-- If Hugging Face deletes the repository or limits traffic, only peers can serve it.
+- If the host deletes the repository or limits traffic, only peers can serve it.
 
 **`pull`** flags: `--tracker`, `--output`, `--user-id`, `--secret`. Without `@revision` it takes the head. Before downloading it checks that:
 

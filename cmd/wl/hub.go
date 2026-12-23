@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"weightless/internal/hub"
+	"weightless/internal/source"
 	"weightless/internal/torrent"
 )
 
@@ -77,8 +78,9 @@ func runHubCommand(command string, args []string) error {
 		var o mirrorOpts
 		cmd.StringVar(&o.trackerURL, "tracker", envOr("WL_TRACKER", "http://localhost:8080"), "Tracker base URL (or set WL_TRACKER env)")
 		cmd.StringVar(&o.keyPath, "key", "", "Private key file (default: <config dir>/key)")
+		cmd.StringVar(&o.from, "from", "huggingface", "Provider: "+strings.Join(source.Names(), " or "))
 		cmd.BoolVar(&o.dataset, "dataset", false, "The source is a dataset, not a model")
-		cmd.StringVar(&o.revision, "revision", "main", "Hugging Face branch, tag or commit")
+		cmd.StringVar(&o.revision, "revision", "", "Branch, tag or commit (default: the provider's default branch)")
 		cmd.StringVar(&o.dir, "dir", "", "Keep the files here (default: a temporary directory)")
 		cmd.StringVar(&o.message, "message", "", "Revision message (default: the source and commit)")
 		cmd.IntVar(&o.pieceLen, "piece-length", 0, "Piece length in bytes (power of 2, >= 16384); 0 picks one from the content size")
@@ -87,7 +89,6 @@ func runHubCommand(command string, args []string) error {
 			return errors.New("usage: wl mirror [flags] ORG/REPO publisher/name")
 		}
 		o.source, o.ref = cmd.Arg(0), cmd.Arg(1)
-		o.endpoint = envOr("HF_ENDPOINT", defaultHFEndpoint)
 		var err error
 		if o.keyPath, err = keyPathOr(o.keyPath); err != nil {
 			return err
