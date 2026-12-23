@@ -1,6 +1,6 @@
 package main
 
-// The repository hub commands: keygen, publish and pull.
+// The repository hub commands: keygen, publish, mirror and pull.
 
 import (
 	"bytes"
@@ -72,6 +72,27 @@ func runHubCommand(command string, args []string) error {
 		}
 		_, err = runPublish(o)
 		return err
+
+	case "mirror":
+		var o mirrorOpts
+		cmd.StringVar(&o.trackerURL, "tracker", envOr("WL_TRACKER", "http://localhost:8080"), "Tracker base URL (or set WL_TRACKER env)")
+		cmd.StringVar(&o.keyPath, "key", "", "Private key file (default: <config dir>/key)")
+		cmd.BoolVar(&o.dataset, "dataset", false, "The source is a dataset, not a model")
+		cmd.StringVar(&o.revision, "revision", "main", "Hugging Face branch, tag or commit")
+		cmd.StringVar(&o.dir, "dir", "", "Keep the files here (default: a temporary directory)")
+		cmd.StringVar(&o.message, "message", "", "Revision message (default: the source and commit)")
+		cmd.IntVar(&o.pieceLen, "piece-length", 0, "Piece length in bytes (power of 2, >= 16384); 0 picks one from the content size")
+		cmd.Parse(args)
+		if cmd.NArg() != 2 {
+			return errors.New("usage: wl mirror [flags] ORG/REPO publisher/name")
+		}
+		o.source, o.ref = cmd.Arg(0), cmd.Arg(1)
+		o.endpoint = envOr("HF_ENDPOINT", defaultHFEndpoint)
+		var err error
+		if o.keyPath, err = keyPathOr(o.keyPath); err != nil {
+			return err
+		}
+		return runMirror(o)
 
 	case "pull":
 		var o pullOpts
@@ -202,6 +223,11 @@ type publishOpts struct {
 	userID     string
 	secret     string
 	pieceLen   int
+
+	// Set by mirror.
+	name        string   // torrent name (default: basename of path)
+	webSeeds    []string // BEP 19 web seeds
+	torrentFile string   // where the .torrent is written (default: <name>.torrent)
 }
 
 // runPublish creates a torrent for path, signs a revision pointing at it and
@@ -233,7 +259,7 @@ func runPublish(o publishOpts) (string, error) {
 		o.repoType = current.Type
 	}
 
-	result, _, name, err := createFromPath(createOpts{path: o.path, pieceLen: o.pieceLen},
+	result, _, name, err := createFromPath(createOpts{path: o.path, name: o.name, webseeds: o.webSeeds, pieceLen: o.pieceLen},
 		buildAnnounceURL(o.trackerURL, "", "")) // shared, so no passkey
 	if err != nil {
 		return "", err
@@ -259,6 +285,9 @@ func runPublish(o publishOpts) (string, error) {
 
 	// The .torrent is what the publisher seeds with.
 	outFile := name + ".torrent"
+	if o.torrentFile != "" {
+		outFile = o.torrentFile
+	}
 	if err := os.WriteFile(outFile, result.TorrentBytes, 0644); err != nil {
 		return "", fmt.Errorf("write torrent file: %w", err)
 	}
@@ -270,7 +299,11 @@ func runPublish(o publishOpts) (string, error) {
 	}
 
 	fmt.Printf("\nPublished %s/%s@%s\n", publisher, repo, revision.ID)
-	fmt.Printf("Seed %s with your BitTorrent client, pointed at %s\n", outFile, o.path)
+	if len(o.webSeeds) > 0 {
+		fmt.Printf("Served by the web seed %s\n", o.webSeeds[0])
+	} else {
+		fmt.Printf("Seed %s with your BitTorrent client, pointed at %s\n", outFile, o.path)
+	}
 	return revision.ID, nil
 }
 

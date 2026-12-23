@@ -45,7 +45,7 @@ var (
 func main() {
 	if len(os.Args) < 2 {
 		fmt.Fprintln(os.Stderr, "Usage: wl <command> [arguments]")
-		fmt.Fprintln(os.Stderr, "Commands: create, get, seed, keygen, publish, pull, version")
+		fmt.Fprintln(os.Stderr, "Commands: create, get, seed, keygen, publish, mirror, pull, version")
 		os.Exit(1)
 	}
 
@@ -149,7 +149,7 @@ func main() {
 		}); err != nil {
 			log.Fatal(err)
 		}
-	case "keygen", "publish", "pull":
+	case "keygen", "publish", "mirror", "pull":
 		if err := runHubCommand(os.Args[1], os.Args[2:]); err != nil {
 			log.Fatal(err)
 		}

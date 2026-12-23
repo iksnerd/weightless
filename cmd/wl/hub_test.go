@@ -41,6 +41,7 @@ func newHubEnv(t *testing.T) *hubEnv {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/registry", tracker.HandleAPI)
 	mux.HandleFunc("/api/registry/torrent", tracker.HandleTorrentDownload)
+	mux.HandleFunc("/announce", tracker.HandleAnnounce)
 	tracker.RegisterHubRoutes(mux, tracker.NewRateLimiter(1e6, 1e6, 100))
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if env.tamper == nil || r.Method != http.MethodGet {

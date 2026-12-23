@@ -84,7 +84,7 @@ See [docs/API_SPEC.md](docs/API_SPEC.md) for full request/response documentation
 
 ## `wl` CLI
 
-The `wl` CLI creates, downloads and seeds torrents. `wl create` registers data with the tracker; `wl get` downloads it from the P2P swarm; `wl seed` serves data you already have; `wl keygen`, `wl publish` and `wl pull` work with [hub repositories](#hub-repositories); `wl version` prints the build version.
+The `wl` CLI creates, downloads and seeds torrents. `wl create` registers data with the tracker; `wl get` downloads it from the P2P swarm; `wl seed` serves data you already have; `wl keygen`, `wl publish`, `wl mirror` and `wl pull` work with [hub repositories](#hub-repositories); `wl version` prints the build version.
 
 ### Install
 
@@ -211,6 +211,13 @@ wl pull acme/tiny-model@<revision-id>
 ```
 
 `wl pull` verifies the publisher's signature and the torrent's info hashes before downloading, pins the publisher's key on first use, and refuses a head that no longer descends from the last one it pulled. A valid signature shows that the holder of that key published the revision, not who that holder is. Publishing does not seed: add the written `.torrent` to a BitTorrent client.
+
+A public Hugging Face repository needs no seeder. `wl mirror` downloads it, checks every file, and publishes it with Hugging Face as its web seed:
+
+```bash
+wl mirror hf-internal-testing/tiny-random-bert acme/tiny-bert
+wl mirror --dataset cornell-movie-review-data/rotten_tomatoes acme/rotten-tomatoes
+```
 
 ## Environment Variables
 
