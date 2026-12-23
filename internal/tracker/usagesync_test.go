@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 )
 
@@ -15,10 +16,20 @@ type syncBatch struct {
 // fakeHub applies each sync_id once, as USAGE_SYNC_SPEC §4 requires. respond,
 // when set, decides the reply after the batch has been applied.
 type fakeHub struct {
+	// mu orders the handler against the test: a dropped response does not.
+	mu      sync.Mutex
 	totals  map[string]UserUsage
 	applied map[string]bool
 	seen    []syncBatch
 	respond func(w http.ResponseWriter)
+}
+
+// setRespond changes how later batches are answered. Taking the lock also
+// makes what earlier handlers recorded safe for the test to read.
+func (h *fakeHub) setRespond(f func(http.ResponseWriter)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.respond = f
 }
 
 func newFakeHub(t *testing.T) *fakeHub {
@@ -28,6 +39,8 @@ func newFakeHub(t *testing.T) *fakeHub {
 		if err := json.NewDecoder(r.Body).Decode(&b); err != nil || b.SyncID == "" {
 			t.Errorf("bad batch %+v: %v", b, err)
 		}
+		h.mu.Lock()
+		defer h.mu.Unlock() // runs on dropResponse's panic too
 		h.seen = append(h.seen, b)
 		if !h.applied[b.SyncID] {
 			h.applied[b.SyncID] = true
@@ -64,9 +77,9 @@ func TestUsageSyncLostResponseDoesNotDoubleCount(t *testing.T) {
 	h := newFakeHub(t)
 
 	State.TrackUsage("u1", 100, 10)
-	h.respond = dropResponse
+	h.setRespond(dropResponse)
 	State.FlushUsers()
-	h.respond = nil
+	h.setRespond(nil)
 	State.TrackUsage("u1", 5, 1) // accrues while the batch is unacknowledged
 	State.FlushUsers()           // retry of the first batch
 	State.FlushUsers()           // the new delta
@@ -85,7 +98,7 @@ func TestUsageSyncLostResponseDoesNotDoubleCount(t *testing.T) {
 func TestUsageSyncBacklogKeepsSyncID(t *testing.T) {
 	resetUsage(t)
 	h := newFakeHub(t)
-	h.respond = func(w http.ResponseWriter) { w.WriteHeader(http.StatusBadGateway) }
+	h.setRespond(func(w http.ResponseWriter) { w.WriteHeader(http.StatusBadGateway) })
 
 	// Applied, but answered with 502: the batch goes to the backlog.
 	State.TrackUsage("u1", 100, 0)
@@ -94,9 +107,9 @@ func TestUsageSyncBacklogKeepsSyncID(t *testing.T) {
 	State.FlushUsers() // a second, separate backlog batch
 
 	// Drain whose response is lost, then a clean drain.
-	h.respond = dropResponse
+	h.setRespond(dropResponse)
 	State.DrainBacklog()
-	h.respond = nil
+	h.setRespond(nil)
 	State.DrainBacklog()
 
 	if got := h.totals["u1"].Uploaded; got != 107 {
@@ -126,9 +139,9 @@ func TestUsageSyncMigratesLegacyBacklog(t *testing.T) {
 	migrateUsageBacklog() // idempotent
 
 	h := newFakeHub(t)
-	h.respond = dropResponse
+	h.setRespond(dropResponse)
 	State.DrainBacklog()
-	h.respond = nil
+	h.setRespond(nil)
 	State.DrainBacklog()
 
 	if got := h.totals["u1"].Uploaded; got != 7 {
