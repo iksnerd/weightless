@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"weightless/internal/hub"
 )
 
 const fakeSHA = "f171d7baecaf37b5da5a3616d8833b9969753535"
@@ -78,7 +80,8 @@ func (f *fakeSource) huggingFace(mux *http.ServeMux, dataset bool) (web string) 
 			}
 			siblings = append(siblings, s)
 		}
-		json.NewEncoder(w).Encode(map[string]any{"sha": fakeSHA, "gated": f.gated, "siblings": siblings})
+		json.NewEncoder(w).Encode(map[string]any{"sha": fakeSHA, "gated": f.gated, "siblings": siblings,
+			"cardData": map[string]any{"license": "apache-2.0"}})
 	})
 	return web
 }
@@ -91,6 +94,9 @@ func (f *fakeSource) modelScope(mux *http.ServeMux, dataset bool) (web string) {
 		kind, listing = "datasets", "tree"
 	}
 	api := "/api/v1/" + kind + "/org/repo"
+	mux.HandleFunc("GET /openapi/v1/"+kind+"/org/repo", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"success": true, "data": map[string]any{"license": "apache-2.0"}})
+	})
 	reply := func(w http.ResponseWriter, data any) {
 		// Dataset replies carry no Success field, only Code.
 		body := map[string]any{"Code": 200, "Data": data}
@@ -161,6 +167,13 @@ func TestMirrorThenPullFromTheWebSeed(t *testing.T) {
 				// Nobody seeds, so every byte has to come from the web seed.
 				if err := env.pull("acme/tiny"); err != nil {
 					t.Fatalf("pull: %v", err)
+				}
+				var repo hub.Repo
+				if err := hubRequest("GET", repoURL(env.url, "acme", "tiny"), nil, http.StatusOK, &repo); err != nil {
+					t.Fatal(err)
+				}
+				if msg := repo.History[0].Message; !strings.HasSuffix(msg, "\nLicense: apache-2.0") {
+					t.Errorf("message %q", msg)
 				}
 				for name, want := range tc.files {
 					got, err := os.ReadFile(filepath.Join("out", name))

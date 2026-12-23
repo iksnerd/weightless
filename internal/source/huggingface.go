@@ -16,15 +16,20 @@ func (huggingFace) page(endpoint string, repo Repo) string {
 	return endpoint + "/" + repo.ID
 }
 
-func (huggingFace) list(endpoint string, repo Repo, revision string) (string, []File, error) {
+func (huggingFace) list(endpoint string, repo Repo, revision string) (listing, error) {
 	kind := "models"
 	if repo.Dataset {
 		kind = "datasets"
 	}
 	var info struct {
-		SHA     string `json:"sha"`
-		Private bool   `json:"private"`
-		Gated   any    `json:"gated"` // false, "auto" or "manual"
+		ID   string `json:"id"`
+		SHA  string `json:"sha"`
+		Card struct {
+			License     any    `json:"license"`
+			LicenseName string `json:"license_name"` // what "other" stands for
+		} `json:"cardData"`
+		Private bool `json:"private"`
+		Gated   any  `json:"gated"` // false, "auto" or "manual"
 		Files   []struct {
 			Name   string `json:"rfilename"`
 			Size   int64  `json:"size"`
@@ -35,11 +40,11 @@ func (huggingFace) list(endpoint string, repo Repo, revision string) (string, []
 		} `json:"siblings"`
 	}
 	if err := getJSON(endpoint+"/api/"+kind+"/"+repo.ID+"/revision/"+url.PathEscape(revision)+"?blobs=true", &info); err != nil {
-		return "", nil, err
+		return listing{}, err
 	}
 	// The web seed is fetched without a token.
 	if info.Private || (info.Gated != nil && info.Gated != false) {
-		return "", nil, fmt.Errorf("%s is private or gated, so others could not fetch it from Hugging Face", repo.ID)
+		return listing{}, fmt.Errorf("%s is private or gated, so others could not fetch it from Hugging Face", repo.ID)
 	}
 	files := make([]File, len(info.Files))
 	for i, f := range info.Files {
@@ -50,5 +55,9 @@ func (huggingFace) list(endpoint string, repo Repo, revision string) (string, []
 			files[i].GitSHA1 = f.BlobID
 		}
 	}
-	return info.SHA, files, nil
+	license := licenseText(info.Card.License)
+	if info.Card.LicenseName != "" {
+		license += " (" + info.Card.LicenseName + ")"
+	}
+	return listing{commit: info.SHA, id: info.ID, license: license, files: files}, nil
 }

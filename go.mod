@@ -7,6 +7,7 @@ require (
 	github.com/anacrolix/torrent v1.66.2
 	github.com/prometheus/client_golang v1.23.2
 	github.com/zeebo/bencode v1.0.0
+	golang.org/x/text v0.42.0
 	modernc.org/sqlite v1.47.0
 )
 
@@ -93,7 +94,6 @@ require (
 	golang.org/x/net v0.60.0 // indirect
 	golang.org/x/sync v0.23.0 // indirect
 	golang.org/x/sys v0.48.0 // indirect
-	golang.org/x/text v0.42.0 // indirect
 	golang.org/x/time v0.14.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 	lukechampine.com/blake3 v1.1.6 // indirect

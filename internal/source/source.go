@@ -5,11 +5,8 @@
 package source
 
 import (
-	"encoding/json"
 	"fmt"
-	"io"
 	"maps"
-	"net/http"
 	"net/url"
 	"os"
 	"path"
@@ -17,7 +14,10 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
+	"unicode"
+
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 )
 
 // Repo names a repository on a provider.
@@ -39,7 +39,10 @@ type File struct {
 type Snapshot struct {
 	Commit string
 	Page   string // the repository's address on the host
-	Files  []File
+	// License is what the repository states: empty if nothing, "unknown" if
+	// the host could not be asked.
+	License string
+	Files   []File
 }
 
 // WebSeed is the BEP 19 URL of a torrent named after the commit: a client asks
@@ -52,8 +55,16 @@ type provider interface {
 	defaultRevision() string
 	// page is the repository's address under endpoint.
 	page(endpoint string, repo Repo) string
-	// list pins revision to a commit and lists its files.
-	list(endpoint string, repo Repo, revision string) (commit string, files []File, err error)
+	// list pins revision to a commit and lists all its files.
+	list(endpoint string, repo Repo, revision string) (listing, error)
+}
+
+// listing is what a host says about one commit.
+type listing struct {
+	commit  string
+	id      string // the repository's name on the host, if it said
+	license string
+	files   []File
 }
 
 type host struct {
@@ -107,22 +118,83 @@ func (s *Source) Resolve(repo Repo, revision string) (Snapshot, error) {
 	if revision == "" {
 		revision = s.provider.defaultRevision()
 	}
-	commit, files, err := s.provider.list(s.endpoint, repo, revision)
+	l, err := s.provider.list(s.endpoint, repo, revision)
 	if err != nil {
 		return Snapshot{}, err
 	}
-	if !commitID.MatchString(commit) {
-		return Snapshot{}, fmt.Errorf("unexpected commit ID %q", commit)
+	if !commitID.MatchString(l.commit) {
+		return Snapshot{}, fmt.Errorf("unexpected commit ID %q", l.commit)
 	}
-	if len(files) == 0 {
+	if len(l.files) == 0 {
 		return Snapshot{}, fmt.Errorf("%s has no files", repo.ID)
 	}
+	if err := checkNames(l.files); err != nil {
+		return Snapshot{}, err
+	}
+	// A renamed or miscased repository answers under its real name, which is
+	// the one that will go on working.
+	if l.id != "" {
+		if !repoID.MatchString(l.id) {
+			return Snapshot{}, fmt.Errorf("the host answered with an unexpected name %q", l.id)
+		}
+		repo.ID = l.id
+	}
+	return Snapshot{Commit: l.commit, Page: s.provider.page(s.endpoint, repo),
+		License: printable(l.license, maxLicense), Files: l.files}, nil
+}
+
+// checkNames refuses names that are unsafe, or that a filesystem which ignores
+// case or Unicode form would merge, silently putting one file's bytes under
+// another's name.
+func checkNames(files []File) error {
+	fold := cases.Fold()
+	seen := make(map[string]string)
 	for _, f := range files {
 		if !safePath(f.Path) {
-			return Snapshot{}, fmt.Errorf("unsafe file name %q", f.Path)
+			return fmt.Errorf("unsafe file name %q", f.Path)
+		}
+		parts := strings.Split(f.Path, "/")
+		for i := range parts {
+			prefix := strings.Join(parts[:i+1], "/")
+			key := fold.String(norm.NFC.String(prefix))
+			if other, ok := seen[key]; ok && other != prefix {
+				return fmt.Errorf("%q and %q clash on a filesystem that ignores case", other, prefix)
+			}
+			seen[key] = prefix
 		}
 	}
-	return Snapshot{Commit: commit, Page: s.provider.page(s.endpoint, repo), Files: files}, nil
+	return nil
+}
+
+// maxLicense bounds a licence, which goes into the revision message.
+const maxLicense = 100
+
+// printable drops control characters, as the text comes from the host.
+func printable(s string, limit int) string {
+	var out []rune
+	for _, r := range s {
+		if len(out) < limit && !unicode.IsControl(r) {
+			out = append(out, r)
+		}
+	}
+	return string(out)
+}
+
+// licenseText reads a licence given as a name or a list of names.
+func licenseText(v any) string {
+	switch v := v.(type) {
+	case string:
+		return v
+	case []any:
+		names := make([]string, 0, len(v))
+		for _, n := range v {
+			if s, ok := n.(string); ok {
+				names = append(names, s)
+			}
+		}
+		return strings.Join(names, ", ")
+	}
+	return ""
 }
 
 // safePath reports whether name stays inside the directory it is written to
@@ -131,45 +203,6 @@ func safePath(name string) bool {
 	first, _, _ := strings.Cut(name, "/")
 	return filepath.IsLocal(name) && path.Clean(name) == name && name != "." &&
 		!strings.ContainsAny(name, "\\\x00") && first != ".pad"
-}
-
-// client has no overall timeout: model files take as long as they take.
-var client = &http.Client{Transport: func() http.RoundTripper {
-	t := http.DefaultTransport.(*http.Transport).Clone()
-	t.ResponseHeaderTimeout = time.Minute
-	return t
-}()}
-
-func get(target string) (*http.Response, error) {
-	resp, err := client.Get(target)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		resp.Body.Close()
-		hint := ""
-		switch resp.StatusCode {
-		case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
-			hint = " (a missing, private or gated repository, or an unknown revision)"
-		}
-		return nil, fmt.Errorf("%s returned %d%s", target, resp.StatusCode, hint)
-	}
-	return resp, nil
-}
-
-// maxListing bounds one page of a file list.
-const maxListing = 32 << 20
-
-func getJSON(target string, out any) error {
-	resp, err := get(target)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxListing)).Decode(out); err != nil {
-		return fmt.Errorf("decode %s: %w", target, err)
-	}
-	return nil
 }
 
 // escapePath escapes each segment of a slash-separated path for a URL.

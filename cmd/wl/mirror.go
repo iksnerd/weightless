@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 
 	"weightless/internal/hub"
 	"weightless/internal/source"
@@ -65,6 +66,23 @@ func runMirror(o mirrorOpts) error {
 		return err
 	}
 
+	license := snapshot.License
+	if license == "" {
+		license = "not stated"
+	}
+	fmt.Printf("Mirroring %s at %s\nLicense: %s\n", snapshot.Page, snapshot.Commit, license)
+	if snapshot.License == "" || snapshot.License == "unknown" || strings.HasPrefix(snapshot.License, "other") {
+		fmt.Fprintln(os.Stderr, "Warning: check that you may redistribute this repository; its license is not a known one.")
+	}
+	// The license goes with the revision, where whoever pulls it sees it.
+	if o.message == "" {
+		o.message = fmt.Sprintf("Mirror of %s at %s", snapshot.Page, snapshot.Commit)
+	}
+	o.message += "\nLicense: " + license
+	if len(o.message) > hub.MaxMessageLen {
+		return fmt.Errorf("--message is too long: with the license it exceeds %d bytes", hub.MaxMessageLen)
+	}
+
 	dir := o.dir
 	if dir == "" {
 		if dir, err = os.MkdirTemp("", "wl-mirror-*"); err != nil {
@@ -79,9 +97,6 @@ func runMirror(o mirrorOpts) error {
 		return err
 	}
 
-	if o.message == "" {
-		o.message = fmt.Sprintf("Mirror of %s at %s", snapshot.Page, snapshot.Commit)
-	}
 	// Naming the torrent after the commit makes the web seed URLs those of the
 	// files.
 	_, err = runPublish(publishOpts{

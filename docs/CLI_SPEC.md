@@ -168,6 +168,10 @@ Flags go before the arguments. `<config>` is `WL_CONFIG_DIR`, or `weightless` un
 It downloads every file of one commit and checks each against the size and hash the host lists (SHA-256, or the git blob ID for Hugging Face files outside LFS), then publishes as `publish` does, writing `<name>.torrent`. The torrent is named after the commit, so that the web seed yields the file URLs: `https://huggingface.co/[datasets/]ORG/REPO/resolve/`, or `https://modelscope.cn/{models|datasets}/ORG/REPO/resolve/`.
 
 - Private and gated repositories are refused: the web seed is fetched without a token.
+- The license the repository states is printed and added to the revision message as `License: …` (`not stated` if it states none, `unknown` if the host could not be asked). A missing, unknown or `other` license prints a warning and does not stop the mirror. Redistributing is your responsibility.
+- A renamed or miscased Hugging Face repository is mirrored under the name Hugging Face answers with.
+- Repositories with names that differ only in case or Unicode form are refused, since a filesystem that ignores case would merge them.
+- Rate limits (429), server errors and dropped or stalled connections are retried, waiting as long as the host asks. An interrupted file resumes where it stopped when the host honours ranges.
 - With `--dir`, files that already match are not downloaded again. The directory must hold nothing else, because everything in it goes into the torrent.
 - Running it again for the same commit publishes another revision.
 - If the host deletes the repository or limits traffic, only peers can serve it.
