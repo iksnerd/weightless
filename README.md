@@ -290,6 +290,8 @@ docker build -t weightless .
 docker run -p 8080:8080 weightless
 ```
 
+Behind a reverse proxy, set `CLIENT_IP_HEADER` to the header in which the proxy passes the client's address (`CF-Connecting-IP` behind Cloudflare). Without it every peer is recorded with the proxy's address and all clients share one rate limit. Name only a header the proxy sets itself, never `X-Forwarded-For`. The image holds no `.env.local`: give the container its environment variables.
+
 **Cloud Run** (with Litestream replication):
 ```bash
 # See scripts/run.sh and litestream.yml

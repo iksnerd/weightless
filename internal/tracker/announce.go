@@ -88,13 +88,12 @@ func executeAnnounce(w http.ResponseWriter, r *http.Request, userID string, p An
 		}
 	}
 
-	// Extract clean IP from RemoteAddr (which is already IP:port)
-	clientIP, _, err := net.SplitHostPort(r.RemoteAddr)
+	ip, err := clientIP(r)
 	if err != nil {
 		TrackerError(w, "Invalid remote address")
 		return
 	}
-	addr := net.JoinHostPort(clientIP, strconv.Itoa(int(p.Port)))
+	addr := net.JoinHostPort(ip, strconv.Itoa(int(p.Port)))
 
 	if p.Event == EventStopped {
 		State.RemovePeer(hash, peerID)

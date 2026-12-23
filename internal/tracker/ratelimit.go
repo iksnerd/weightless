@@ -1,7 +1,6 @@
 package tracker
 
 import (
-	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -70,7 +69,7 @@ func (rl *RateLimiter) Allow(ip string) bool {
 // LimitMiddleware wraps an http.Handler to apply rate limiting.
 func (rl *RateLimiter) LimitMiddleware(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ip, _, err := net.SplitHostPort(r.RemoteAddr)
+		ip, err := clientIP(r)
 		if err != nil {
 			// Fallback to RemoteAddr if split fails
 			ip = r.RemoteAddr

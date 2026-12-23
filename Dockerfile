@@ -28,7 +28,6 @@ RUN mkdir -p /data
 
 # Copy weightless binary and configuration
 COPY --from=builder /app/weightless /usr/local/bin/weightless
-COPY .env.local /usr/local/bin/.env.local
 COPY litestream.yml /etc/litestream.yml
 COPY scripts/run.sh /usr/local/bin/run.sh
 RUN chmod +x /usr/local/bin/run.sh
