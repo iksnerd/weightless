@@ -33,6 +33,7 @@ const (
 // RegisterHubRoutes mounts the /api/hub endpoints, each rate limited by rl.
 func RegisterHubRoutes(mux *http.ServeMux, rl *RateLimiter) {
 	mux.HandleFunc("POST /api/hub/publishers", rl.LimitMiddleware(handleCreatePublisher))
+	mux.HandleFunc("GET /api/hub/repos", rl.LimitMiddleware(handleListRepos))
 	mux.HandleFunc("POST /api/hub/repos/{publisher}/{repo}/revisions", rl.LimitMiddleware(handlePublishRevision))
 	mux.HandleFunc("GET /api/hub/repos/{publisher}/{repo}", rl.LimitMiddleware(handleGetRepo))
 	mux.HandleFunc("GET /api/hub/repos/{publisher}/{repo}/revisions/{id}", rl.LimitMiddleware(handleGetRevision))
@@ -332,6 +333,50 @@ func queryInt(r *http.Request, name string, def, min, max int) (int, bool) {
 	}
 	n, err := strconv.Atoi(v)
 	return n, err == nil && n >= min && n <= max
+}
+
+func handleListRepos(w http.ResponseWriter, r *http.Request) {
+	repoType := r.URL.Query().Get("type")
+	limit, okLimit := queryInt(r, "limit", defaultHistoryLimit, 1, maxHistoryLimit)
+	offset, okOffset := queryInt(r, "offset", 0, 0, 1<<30)
+	if (repoType != "" && repoType != "model" && repoType != "dataset") || !okLimit || !okOffset {
+		http.Error(w, "Invalid type, limit or offset", http.StatusBadRequest)
+		return
+	}
+
+	list := hub.RepoList{Repos: []hub.RepoSummary{}}
+	if err := DB.QueryRow("SELECT COUNT(*) FROM hub_repos WHERE ? = '' OR type = ?", repoType, repoType).Scan(&list.Total); err != nil {
+		hubDBError(w, err)
+		return
+	}
+	rows, err := DB.Query(`SELECT r.publisher, r.name, r.type, r.head,
+		(SELECT COUNT(*) FROM hub_revisions c WHERE c.publisher = r.publisher AND c.repo = r.name),
+		v.created_at, v.message,
+		EXISTS (SELECT 1 FROM blocklist b WHERE lower(b.info_hash) IN (v.info_hash, v.v1_info_hash))
+		FROM hub_repos r JOIN hub_revisions v ON v.id = r.head
+		WHERE ? = '' OR r.type = ?
+		ORDER BY v.seq DESC LIMIT ? OFFSET ?`, repoType, repoType, limit, offset)
+	if err != nil {
+		hubDBError(w, err)
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var s hub.RepoSummary
+		if err := rows.Scan(&s.Publisher, &s.Name, &s.Type, &s.Head, &s.Revisions, &s.UpdatedAt, &s.Message, &s.Blocked); err != nil {
+			hubDBError(w, err)
+			return
+		}
+		if s.Blocked {
+			s.Message = ""
+		}
+		list.Repos = append(list.Repos, s)
+	}
+	if err := rows.Err(); err != nil {
+		hubDBError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
 }
 
 func handleGetRepo(w http.ResponseWriter, r *http.Request) {

@@ -24,8 +24,8 @@ Flags:
                   the smallest power of two from 256 KiB to 16 MiB that gives
                   at most 2048 pieces (16 MiB for content over 32 GiB)
   --api-key       API key for authenticated registration
-  --user-id       User ID for passkey auth (or set WL_USER_ID env)
-  --secret        Tracker secret for passkey signing (or set TRACKER_SECRET env)
+  --user-id       Accepted and ignored: a .torrent never carries a passkey
+  --secret        Accepted and ignored, for the same reason
   --private       Disable DHT/PEX (make tracker the sole authority)
   --description   Long description of the content
   --publisher     Publisher or organization name
@@ -107,7 +107,7 @@ wl get "magnet:?xt=urn:btih:abc123...&dn=My-Dataset&tr=http://tracker:8080/annou
 wl get --output ./downloads "magnet:?xt=urn:btih:abc123..."
 
 # With passkey auth
-wl get --user-id alice "magnet:?xt=urn:btih:abc123..."
+wl get --tracker https://tracker.example --user-id alice "magnet:?xt=urn:btih:abc123..."
 ```
 
 ### What happens when you run `wl get`
@@ -128,7 +128,9 @@ Metadata is untrusted whether it comes from the registry or from a peer:
 - File paths are rejected, before anything is created, if any component is empty, `.`, `..`, absolute, or contains a path separator or NUL.
 - A path that passes through a symlink leading outside `--output` is rejected. This is checked once, when the files are opened: a symlink planted during the transfer is not caught.
 - The magnet's `dn` (display name) is attacker-controlled too: it names the output `.torrent` file, so it's rejected outright (falling back to the info hash) if it contains a path separator, NUL, or a bare `.`/`..`. That file is written through an `os.Root` rooted at `--output`.
-- The only tracker contacted is the one chosen for the announce; other trackers named in a torrent, DHT and UPnP are all off, so the passkey goes to that tracker alone.
+- The only tracker contacted is the one chosen for the announce; other trackers named in a torrent, DHT and UPnP are all off.
+- The passkey is added only for the tracker set by `--tracker` or `WL_TRACKER` (same scheme, host, port and path), and the announce URL is then built from that value. A magnet or torrent naming another tracker is followed without it. This applies to `wl seed` too.
+- A `.torrent` written by `wl create`, `wl publish` or `wl get` never contains a passkey.
 - Web seed URLs come from the magnet or torrent and are fetched as given.
 
 ## `wl seed` — Serve existing data
@@ -158,7 +160,7 @@ Flags go before the arguments. `<config>` is `WL_CONFIG_DIR`, or `weightless` un
 
 **`keygen`** writes a new Ed25519 private key (hex seed, mode 0600) to `--out` (default `<config>/key`) and prints the public key. It never overwrites a file and never prints the private key. There is no recovery or rotation.
 
-**`publish`** flags: `--tracker`, `--key`, `--type model|dataset` (required for a new repository), `--message` (at most 1024 bytes), `--user-id`, `--secret`, `--piece-length`. It reads the repository head, builds the hybrid torrent, writes `<name>.torrent` to the current directory, then signs a revision whose parent is that head and sends both; the hub registers the torrent. No `REGISTRY_KEY` is needed. The torrent must be at most 16 MiB: raise `--piece-length` for large content. If someone else published in between, the hub answers 409: run it again. It does not seed.
+**`publish`** flags: `--tracker`, `--key`, `--type model|dataset` (required for a new repository), `--message` (at most 1024 bytes), `--piece-length` (`--user-id` and `--secret` are accepted and ignored). It reads the repository head, builds the hybrid torrent, writes `<name>.torrent` to the current directory, then signs a revision whose parent is that head and sends both; the hub registers the torrent. No `REGISTRY_KEY` is needed. The torrent must be at most 16 MiB: raise `--piece-length` for large content. If someone else published in between, the hub answers 409: run it again. It does not seed.
 
 **`pull`** flags: `--tracker`, `--output`, `--user-id`, `--secret`. Without `@revision` it takes the head. Before downloading it checks that:
 

@@ -195,3 +195,23 @@ type Repo struct {
 	Total     int              `json:"total"`
 	History   []ServedRevision `json:"history"` // newest first
 }
+
+// RepoSummary is one repository in the response of GET /api/hub/repos.
+// UpdatedAt and Message are the head revision's; a taken-down head has Blocked
+// set and no Message.
+type RepoSummary struct {
+	Publisher string `json:"publisher"`
+	Name      string `json:"name"`
+	Type      string `json:"type"`
+	Head      string `json:"head"`
+	Revisions int    `json:"revisions"`
+	UpdatedAt int64  `json:"updated_at"`
+	Message   string `json:"message"`
+	Blocked   bool   `json:"blocked,omitempty"`
+}
+
+// RepoList is the response of GET /api/hub/repos.
+type RepoList struct {
+	Total int           `json:"total"`
+	Repos []RepoSummary `json:"repos"` // most recently published first
+}

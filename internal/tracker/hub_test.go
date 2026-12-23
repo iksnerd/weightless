@@ -443,3 +443,65 @@ func TestBlockedHashCannotComeBack(t *testing.T) {
 		}
 	}
 }
+
+func TestHubListsReposNewestPublishFirst(t *testing.T) {
+	f := newHubFixture(t)
+	list := func(query string) hub.RepoList {
+		t.Helper()
+		code, b := f.do("GET", "/api/hub/repos"+query, "", nil)
+		if code != http.StatusOK {
+			t.Fatalf("list %q: %d %s", query, code, b)
+		}
+		var l hub.RepoList
+		if err := json.Unmarshal(b, &l); err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	other := func(n int, name, repoType string) hub.PublishRequest {
+		tor := testTorrent(t, n)
+		r := hub.Revision{Publisher: "acme", Repo: name, Type: repoType,
+			InfoHash: tor.InfoHashHex, V1InfoHash: tor.InfoHashV1Hex, Message: name, CreatedAt: 1700000001}
+		if err := r.Sign(f.priv); err != nil {
+			t.Fatal(err)
+		}
+		return hub.PublishRequest{Revision: r, Torrent: tor.TorrentBytes}
+	}
+
+	if l := list(""); l.Total != 0 || l.Repos == nil || len(l.Repos) != 0 {
+		t.Fatalf("empty hub = %+v", l)
+	}
+
+	first := f.revision(1, "")
+	f.mustPublish(first)
+	f.mustPublish(other(2, "corpus", "dataset"))
+	second := f.revision(3, first.ID) // acme/tiny becomes the newest again
+	f.mustPublish(second)
+
+	l := list("")
+	if l.Total != 2 || len(l.Repos) != 2 || l.Repos[0].Name != "tiny" || l.Repos[1].Name != "corpus" {
+		t.Fatalf("list = %+v", l)
+	}
+	want := hub.RepoSummary{Publisher: "acme", Name: "tiny", Type: "model", Head: second.ID,
+		Revisions: 2, UpdatedAt: 1700000000, Message: "rev"}
+	if l.Repos[0] != want {
+		t.Errorf("summary = %+v, want %+v", l.Repos[0], want)
+	}
+	if l := list("?type=dataset"); l.Total != 1 || l.Repos[0].Name != "corpus" {
+		t.Errorf("datasets = %+v", l)
+	}
+	if l := list("?limit=1&offset=1"); l.Total != 2 || len(l.Repos) != 1 || l.Repos[0].Name != "corpus" {
+		t.Errorf("page = %+v", l)
+	}
+	if code, _ := f.do("GET", "/api/hub/repos?type=other", "", nil); code != http.StatusBadRequest {
+		t.Errorf("unknown type: %d, want 400", code)
+	}
+
+	// A taken-down head stays listed, without what it pointed at or said.
+	if _, err := DB.Exec("INSERT INTO blocklist (info_hash) VALUES (?)", second.InfoHash); err != nil {
+		t.Fatal(err)
+	}
+	if got := list("?type=model").Repos[0]; !got.Blocked || got.Message != "" {
+		t.Errorf("blocked head = %+v", got)
+	}
+}

@@ -58,8 +58,8 @@ func runHubCommand(command string, args []string) error {
 		cmd.StringVar(&o.keyPath, "key", "", "Private key file (default: <config dir>/key)")
 		cmd.StringVar(&o.repoType, "type", "", "Repository type: model or dataset (required for a new repository)")
 		cmd.StringVar(&o.message, "message", "", "Revision message")
-		cmd.StringVar(&o.userID, "user-id", envOr("WL_USER_ID", ""), "User ID for passkey auth (or set WL_USER_ID env)")
-		cmd.StringVar(&o.secret, "secret", envOr("TRACKER_SECRET", ""), "Tracker secret for passkey signing (or set TRACKER_SECRET env)")
+		cmd.StringVar(&o.userID, "user-id", envOr("WL_USER_ID", ""), "Ignored: a .torrent never carries a passkey")
+		cmd.StringVar(&o.secret, "secret", envOr("TRACKER_SECRET", ""), "Ignored, for the same reason")
 		cmd.IntVar(&o.pieceLen, "piece-length", 0, "Piece length in bytes (power of 2, >= 16384); 0 picks one from the content size")
 		cmd.Parse(args)
 		if cmd.NArg() != 2 {
@@ -234,7 +234,7 @@ func runPublish(o publishOpts) (string, error) {
 	}
 
 	result, _, name, err := createFromPath(createOpts{path: o.path, pieceLen: o.pieceLen},
-		buildAnnounceURL(o.trackerURL, o.userID, o.secret))
+		buildAnnounceURL(o.trackerURL, "", "")) // shared, so no passkey
 	if err != nil {
 		return "", err
 	}

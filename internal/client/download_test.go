@@ -317,3 +317,17 @@ func TestSeedRejectsWrongData(t *testing.T) {
 		assertOnlyEntry(t, filepath.Dir(source), "model.bin")
 	}
 }
+
+func TestPublicAnnounceURLDropsThePasskey(t *testing.T) {
+	for in, want := range map[string]string{
+		"http://t.example/announce/alice.abc":   "http://t.example/announce",
+		"http://t.example/x/announce/alice.abc": "http://t.example/x/announce",
+		"http://t.example/announce":             "http://t.example/announce",
+		"http://announce.example/a":             "http://announce.example/a",
+		"":                                      "",
+	} {
+		if got := publicAnnounceURL(in); got != want {
+			t.Errorf("publicAnnounceURL(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

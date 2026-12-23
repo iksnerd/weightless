@@ -5,8 +5,10 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/anacrolix/torrent"
@@ -230,11 +232,24 @@ func metadataFromPeers(ctx context.Context, t *torrent.Torrent, opts DownloadOpt
 	if _, err := wtorrent.ParseInfo(infoBytes); err != nil {
 		return nil, fmt.Errorf("parse peer metadata: %w", err)
 	}
-	torrentBytes, err := wtorrent.BuildMetainfo(infoBytes, opts.AnnounceURL)
+	torrentBytes, err := wtorrent.BuildMetainfo(infoBytes, publicAnnounceURL(opts.AnnounceURL))
 	if err != nil {
 		return nil, fmt.Errorf("rebuild torrent: %w", err)
 	}
 	return torrentBytes, nil
+}
+
+// publicAnnounceURL drops the passkey that follows "/announce/", for the URL
+// written into a .torrent the user may share.
+func publicAnnounceURL(announceURL string) string {
+	u, err := url.Parse(announceURL)
+	if err != nil {
+		return ""
+	}
+	if i := strings.Index(u.Path, "/announce/"); i >= 0 {
+		u.Path, u.RawPath = u.Path[:i]+"/announce", ""
+	}
+	return u.String()
 }
 
 // summarize describes the torrent's files as they are stored, without padding.

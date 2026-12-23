@@ -24,14 +24,12 @@ If `USER_ID` is `user_123` and the secret signature is `a1b2c3...`, the passkey 
 
 **Via `wl` CLI:**
 ```bash
-# Passkey is baked into the .torrent announce URL
-TRACKER_SECRET=your-secret wl create --user-id alice --name "My Dataset" ./data/
-
-# Passkey is used for announce when downloading
-TRACKER_SECRET=your-secret wl get --user-id alice "magnet:?xt=urn:btih:..."
+# Passkey is used for announces when seeding or downloading
+TRACKER_SECRET=your-secret wl seed --tracker https://tracker.example --user-id alice data.torrent ./data/
+TRACKER_SECRET=your-secret wl get --tracker https://tracker.example --user-id alice "magnet:?xt=urn:btih:..."
 ```
 
-The CLI reads `TRACKER_SECRET` from env and `--user-id` from the flag (or `WL_USER_ID` env), signs the user ID, and constructs the announce URL: `http://tracker:8080/announce/alice.{hmac_sig}`
+The CLI reads `TRACKER_SECRET` from env and `--user-id` from the flag (or `WL_USER_ID` env), signs the user ID, and constructs the announce URL: `http://tracker:8080/announce/alice.{hmac_sig}`. It does this only for the tracker set by `--tracker` or `WL_TRACKER`, never for one that only a magnet or torrent names. `wl create` and `wl publish` leave the passkey out of the `.torrent`.
 
 **Via Next.js Hub:**
 When a user visits the Hub to get a Magnet link or `.torrent` file, the Next.js backend:
@@ -46,7 +44,7 @@ When the BitTorrent client announces:
 2. It re-calculates the HMAC of the `user_id`.
 3. If the signatures match, the announce is accepted. **Zero database queries required.**
 
-Standard BitTorrent clients (Transmission, qBittorrent, etc.) use whatever announce URL is in the `.torrent` file — the passkey is transparent to them.
+Standard BitTorrent clients (Transmission, qBittorrent, etc.) use whatever announce URL they are given. A `.torrent` from `wl` has none with a passkey, so add your passkey announce URL to the client by hand.
 
 ### Step C: Usage Tracking (Tiered Resilience)
 

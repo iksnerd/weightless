@@ -377,6 +377,17 @@ Body (max about 22 MiB): a Revision plus `torrent`, the base64 `.torrent` file (
 
 `201` `{"id": "..."}` · `400` malformed · `403` bad signature or id · `404` unknown publisher · `409` parent is not the head, or type differs (the message carries the head) · `410` info hash is blocked · `422` torrent missing, malformed or not matching the signed hashes, or the existing registry entry has a different `v1_info_hash`
 
+### `GET /api/hub/repos?type=&limit=20&offset=0`
+
+Lists repositories, most recently published first. `type` is `model` or `dataset`, or omitted for both; `limit` is 1 to 100.
+
+```json
+{"total": 1, "repos": [{"publisher": "acme", "name": "tiny", "type": "model", "head": "<revision id>",
+  "revisions": 2, "updated_at": 1700000000, "message": "rev"}]}
+```
+
+`updated_at` and `message` are the head revision's. A taken-down head has `blocked: true` and an empty `message`. This listing is not signed: verify a revision before trusting it.
+
 ### `GET /api/hub/repos/{publisher}/{name}?limit=20&offset=0`
 
 `limit` 1-100, default 20. `history` is newest first; `total` counts all revisions.

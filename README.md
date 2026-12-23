@@ -148,13 +148,11 @@ wl create --name "ImageNet-2026" \
   --category "datasets" \
   ./imagenet/
 
-# With passkey auth (when tracker has TRACKER_SECRET set)
-wl create --name "My-Dataset" --user-id alice ./data/
 ```
 
 Creates a hybrid v1+v2 `.torrent`, registers it with the tracker, and outputs a magnet link. The `.torrent` file works with any modern client (Transmission 4.x, qBittorrent, Deluge, etc).
 
-When `--user-id` and `TRACKER_SECRET` are provided, the signed passkey is baked into the announce URL so clients like Transmission can authenticate automatically.
+The `.torrent` never carries your passkey, because it is uploaded and shared. `wl seed` and `wl get` add it when they announce. On a tracker that requires passkeys, a third-party client needs your passkey announce URL (`<tracker>/announce/<user>.<signature>`) added by hand.
 
 ### `wl get` — Download from the swarm
 
@@ -174,8 +172,10 @@ Flags:
 wl get "magnet:?xt=urn:btih:abc123...&dn=My-Dataset&tr=http://tracker:8080/announce"
 
 # With passkey auth
-wl get --user-id alice "magnet:?xt=urn:btih:abc123..."
+wl get --tracker https://tracker.example --user-id alice "magnet:?xt=urn:btih:abc123..."
 ```
+
+Your passkey is sent only to the tracker set by `--tracker` or `WL_TRACKER`. A magnet that names another tracker is still followed, without it.
 
 Resolves the magnet link, fetches metadata from the tracker (or from peers), then downloads from the swarm and any web seeds, verifying every piece. Running it again resumes a partial download.
 

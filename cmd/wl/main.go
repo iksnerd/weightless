@@ -59,8 +59,8 @@ func main() {
 		tracker := createCmd.String("tracker", envOr("WL_TRACKER", "http://localhost:8080"), "Tracker base URL (or set WL_TRACKER env)")
 		pieceLen := createCmd.Int("piece-length", 0, "Piece length in bytes (power of 2, >= 16384); 0 picks one from the content size")
 		apiKey := createCmd.String("api-key", "", "API key for registry authentication")
-		userID := createCmd.String("user-id", envOr("WL_USER_ID", ""), "User ID for passkey auth (or set WL_USER_ID env)")
-		secret := createCmd.String("secret", envOr("TRACKER_SECRET", ""), "Tracker secret for passkey signing (or set TRACKER_SECRET env)")
+		userID := createCmd.String("user-id", envOr("WL_USER_ID", ""), "Ignored: a .torrent never carries a passkey")
+		secret := createCmd.String("secret", envOr("TRACKER_SECRET", ""), "Ignored, for the same reason")
 		private := createCmd.Bool("private", false, "Disable DHT/PEX (make weightless the sole authority)")
 		description := createCmd.String("description", "", "Description of the dataset/model")
 		publisher := createCmd.String("publisher", "", "Publisher or organization")
@@ -188,7 +188,9 @@ func (s *stringSlice) Set(v string) error {
 }
 
 func runCreate(opts createOpts) error {
-	announceURL := buildAnnounceURL(opts.trackerURL, opts.userID, opts.secret)
+	// The torrent is uploaded and shared, so it never carries the passkey;
+	// wl seed and wl get add it when they announce.
+	announceURL := buildAnnounceURL(opts.trackerURL, "", "")
 
 	var result *torrent.CreateResult
 	var totalSize int64
@@ -415,19 +417,46 @@ func runGet(opts getOpts) error {
 	})
 }
 
-// resolveTracker picks the tracker to use: prefer the one the magnet or torrent
-// names, fall back to the --tracker flag. With no replacement credentials, the
-// named announce URL (and any passkey it already carries) is kept rather than
-// rebuilt as a bare "/announce" that would drop it.
-func resolveTracker(named []string, fallback, userID, secret string) (trackerBase, announceURL string) {
+// resolveTracker picks the tracker to use: one the magnet or torrent names,
+// else the --tracker flag. A passkey is a credential for the user's own tracker,
+// so it is only added when a named tracker is that one, and the URL is then
+// built from the flag, never from the magnet or torrent. Any other tracker gets
+// the named URL as it stands.
+func resolveTracker(named []string, trusted, userID, secret string) (trackerBase, announceURL string) {
 	if len(named) == 0 || named[0] == "" {
-		return fallback, buildAnnounceURL(fallback, userID, secret)
+		return trusted, buildAnnounceURL(trusted, userID, secret)
 	}
-	trackerBase = trackerRoot(named[0])
 	if userID != "" && secret != "" {
-		return trackerBase, buildAnnounceURL(trackerBase, userID, secret)
+		for _, n := range named {
+			if sameTracker(n, trusted) {
+				return trackerRoot(trusted), buildAnnounceURL(trusted, userID, secret)
+			}
+		}
+		fmt.Printf("  not sending your passkey to %s: it is not your tracker (--tracker %s)\n",
+			trackerRoot(named[0]), trackerRoot(trusted))
 	}
-	return trackerBase, named[0]
+	return trackerRoot(named[0]), named[0]
+}
+
+// sameTracker reports whether two tracker URLs have the same scheme, host, port
+// and root path.
+func sameTracker(a, b string) bool {
+	return canonicalTracker(a) == canonicalTracker(b)
+}
+
+func canonicalTracker(trackerURL string) string {
+	u, err := url.Parse(trackerRoot(trackerURL))
+	if err != nil {
+		return trackerURL
+	}
+	host := strings.ToLower(u.Host)
+	switch u.Scheme { // url.Parse lowercases the scheme
+	case "http":
+		host = strings.TrimSuffix(host, ":80")
+	case "https":
+		host = strings.TrimSuffix(host, ":443")
+	}
+	return u.Scheme + "://" + host + u.EscapedPath()
 }
 
 // saveTorrent writes the .torrent into outDir and prints what it holds. It

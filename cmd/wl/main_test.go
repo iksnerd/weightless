@@ -976,3 +976,66 @@ func assertDownloaded(t *testing.T, dir, name string, want []byte) {
 		t.Errorf("%s: downloaded content differs", name)
 	}
 }
+
+// --- Passkey handling ---
+
+func TestResolveTrackerSignsOnlyForTheConfiguredTracker(t *testing.T) {
+	const mine = "https://tracker.example"
+	signed := buildAnnounceURL(mine, "alice", "s3cret")
+
+	tests := []struct {
+		name  string
+		named []string
+		want  string
+	}{
+		{"no named tracker", nil, signed},
+		{"same tracker", []string{mine + "/announce"}, signed},
+		{"same tracker, default port and case", []string{"HTTPS://Tracker.Example:443/announce"}, signed},
+		{"same tracker, someone else's passkey", []string{mine + "/announce/web.abc"}, signed},
+		{"ours listed second", []string{"https://evil.example/announce", mine + "/announce"}, signed},
+		{"other host", []string{"https://evil.example/announce"}, "https://evil.example/announce"},
+		{"cleartext downgrade", []string{"http://tracker.example/announce"}, "http://tracker.example/announce"},
+		{"other port", []string{mine + ":8443/announce"}, mine + ":8443/announce"},
+		{"other path", []string{mine + "/t2/announce"}, mine + "/t2/announce"},
+		{"lookalike userinfo", []string{"https://tracker.example@evil.example/announce"}, "https://tracker.example@evil.example/announce"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, got := resolveTracker(tt.named, mine, "alice", "s3cret"); got != tt.want {
+				t.Errorf("announce URL = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCreateNeverWritesThePasskey(t *testing.T) {
+	var received registryBody
+	server := registryServer(t, &received)
+	defer server.Close()
+
+	dir := t.TempDir()
+	t.Chdir(dir)
+	err := runCreate(createOpts{
+		path:       testFile(t, "model.bin", []byte("weights")),
+		name:       "model.bin",
+		trackerURL: server.URL,
+		userID:     "alice",
+		secret:     "s3cret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	written, err := os.ReadFile(filepath.Join(dir, "model.bin.torrent"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for where, data := range map[string][]byte{"the written torrent": written, "the registry upload": received.TorrentData} {
+		announce, err := torrentAnnounce(data)
+		if err != nil {
+			t.Fatalf("%s: %v", where, err)
+		}
+		if announce != server.URL+"/announce" {
+			t.Errorf("%s announces to %q, want %q", where, announce, server.URL+"/announce")
+		}
+	}
+}
