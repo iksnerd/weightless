@@ -270,7 +270,11 @@ func createFromPath(opts createOpts, announceURL string) (*torrent.CreateResult,
 	if info, err := os.Stat(absPath); err == nil {
 		if info.IsDir() {
 			filepath.Walk(absPath, func(_ string, fi os.FileInfo, _ error) error {
-				if fi != nil && !fi.IsDir() {
+				switch {
+				case fi == nil:
+				case fi.IsDir() && torrent.Excluded(fi.Name()):
+					return filepath.SkipDir
+				case !fi.IsDir() && !torrent.Excluded(fi.Name()):
 					totalSize += fi.Size()
 				}
 				return nil
@@ -359,6 +363,7 @@ type getOpts struct {
 	magnetURI  string
 	trackerURL string
 	outputDir  string
+	owner      string // see client.DownloadOptions.Owner
 	userID     string
 	secret     string
 	seed       bool
@@ -407,6 +412,7 @@ func runGet(opts getOpts) error {
 		WebSeeds:     params["ws"],
 		AnnounceURL:  announceURL,
 		OutputDir:    outDir,
+		Owner:        opts.owner,
 		Seed:         opts.seed,
 		OnMetadata: func(torrentBytes []byte, meta torrent.TorrentMeta) error {
 			// The magnet's dn is attacker-controlled, so reject (rather than

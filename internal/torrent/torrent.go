@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"log"
 	"math/bits"
 	"net/url"
 	"os"
@@ -268,6 +269,14 @@ func populateSingleFileInfo(infoDict *orderedDict, pieceLayers map[string]string
 	return nil
 }
 
+// Excluded reports whether a file or directory of this name is left out of a
+// torrent made from a folder: it holds secrets, history or local state, and a
+// published file cannot be recalled.
+func Excluded(name string) bool {
+	name = strings.ToLower(name)
+	return name == ".git" || name == ".env" || strings.HasPrefix(name, ".env.") || name == ".wl-download"
+}
+
 // buildDirHybrid populates the info dict for a multi-file hybrid torrent.
 //
 // v1 and v2 must describe the same layout: the v1 files list follows the v2
@@ -292,6 +301,13 @@ func buildDirHybrid(infoDict *orderedDict, pieceLayers map[string]string, opts C
 	err := filepath.Walk(opts.Path, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
+		}
+		if path != opts.Path && Excluded(info.Name()) {
+			log.Printf("Leaving out %s", path)
+			if info.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		if info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 			return nil

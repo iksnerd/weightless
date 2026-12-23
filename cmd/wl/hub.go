@@ -98,7 +98,7 @@ func runHubCommand(command string, args []string) error {
 	case "pull":
 		var o pullOpts
 		cmd.StringVar(&o.trackerURL, "tracker", envOr("WL_TRACKER", "http://localhost:8080"), "Tracker base URL (or set WL_TRACKER env)")
-		cmd.StringVar(&o.outputDir, "output", "", "Output directory (default: current directory)")
+		cmd.StringVar(&o.outputDir, "output", "", "Output directory (default: publisher/repo)")
 		cmd.StringVar(&o.userID, "user-id", envOr("WL_USER_ID", ""), "User ID for passkey auth (or set WL_USER_ID env)")
 		cmd.StringVar(&o.secret, "secret", envOr("TRACKER_SECRET", ""), "Tracker secret for passkey signing (or set TRACKER_SECRET env)")
 		cmd.Parse(args)
@@ -387,10 +387,15 @@ func runPull(o pullOpts) error {
 	if rev.Message != "" {
 		fmt.Printf("  %s\n", rev.Message)
 	}
+	outDir := o.outputDir
+	if outDir == "" {
+		outDir = filepath.Join(publisher, repo)
+	}
 	return hubDownload(getOpts{
 		magnetURI:  magnet,
 		trackerURL: o.trackerURL,
-		outputDir:  o.outputDir,
+		outputDir:  outDir,
+		owner:      publisher + "/" + repo,
 		userID:     o.userID,
 		secret:     o.secret,
 	})

@@ -12,11 +12,13 @@ go build -o weightless ./cmd/tracker/
 go build -o wl ./cmd/wl/
 
 # Run the tracker
+# The tracker will not start without REGISTRY_KEY, the key for its write API.
+export REGISTRY_KEY=$(openssl rand -hex 32)
 ./weightless
 # → Weightless Tracker live on :8080
 
 # Create a branded torrent and register it
-./wl create --name "My Dataset" --tracker http://localhost:8080 ./path/to/data
+./wl create --name "My Dataset" --tracker http://localhost:8080 --api-key "$REGISTRY_KEY" ./path/to/data
 
 # Open the .torrent in Transmission / qBittorrent and start seeding
 ```
@@ -162,6 +164,7 @@ wl get [flags] <magnet-link>
 Flags:
   --tracker       Tracker base URL (default: http://localhost:8080)
   --output        Output directory (default: current directory)
+                  A file already there is never overwritten, unless an earlier download of this torrent wrote it.
   --user-id       User ID for passkey auth (or set WL_USER_ID env)
   --secret        Tracker secret for passkey signing (or set TRACKER_SECRET env)
   --seed          Keep seeding after the download until interrupted
@@ -208,9 +211,10 @@ wl publish --type model --message "first release" ./weights acme/tiny-model
 # Download the latest revision, or a specific one.
 wl pull acme/tiny-model
 wl pull acme/tiny-model@<revision-id>
+# Files go to ./acme/tiny-model/ (change with --output).
 ```
 
-`wl pull` verifies the publisher's signature and the torrent's info hashes before downloading, pins the publisher's key on first use, and refuses a head that no longer descends from the last one it pulled. A valid signature shows that the holder of that key published the revision, not who that holder is. Publishing does not seed: add the written `.torrent` to a BitTorrent client.
+`wl pull` verifies the publisher's signature and the torrent's info hashes before downloading, pins the publisher's key on first use, and refuses a head that no longer descends from the last one it pulled. A valid signature shows that the holder of that key published the revision, not who that holder is. `pull` replaces only files that an earlier pull of the same repository wrote, so a new revision updates the folder (local edits to those files are lost) and nothing else is touched. `publish` and `create` leave out `.git`, `.env` and `.env.*` from a folder, and say so. Publishing does not seed: add the written `.torrent` to a BitTorrent client.
 
 A public Hugging Face or ModelScope repository needs no seeder. `wl mirror` downloads it, checks every file, and publishes it with that host as its web seed:
 
@@ -229,7 +233,7 @@ wl mirror --from modelscope Qwen/Qwen2.5-0.5B-Instruct acme/qwen-small
 | `PORT` | `8080` | HTTP listen port |
 | `DB_PATH` | `./weightless.db` | SQLite database path |
 | `MAX_PEERS` | `50` | Max peers returned per announce |
-| `REGISTRY_KEY` | _(unset)_ | If set, POST and DELETE on `/api/registry` require the `X-Weightless-Key` header. Creating a hub publisher always requires it, and is refused while it is unset. Read per request, so `.env.local` works. |
+| `REGISTRY_KEY` | _(required)_ | The tracker will not start without it. POST and DELETE on `/api/registry` and creating a hub publisher require it in the `X-Weightless-Key` header (`wl create --api-key`). `.env.local` works. |
 | `TRACKER_SECRET` | _(unset)_ | If set, enables HMAC-SHA256 passkey auth on `/announce` |
 | `OPEN_TRACKER` | `false` | If `true`, accepts announces for any info_hash (disables registry-only check) |
 | `HUB_URL` | _(unset)_ | If set, periodically syncs per-user upload/download deltas to this URL (see [USAGE_SYNC_SPEC.md](docs/USAGE_SYNC_SPEC.md)). Unset means usage deltas accumulate in RAM only. |

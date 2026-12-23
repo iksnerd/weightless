@@ -144,6 +144,18 @@ func TestPublishThenPull(t *testing.T) {
 	}
 }
 
+func TestPullDefaultsToAFolderPerRepository(t *testing.T) {
+	env := newHubEnv(t)
+	env.publish(t, "v1 weights")
+	if err := runPull(pullOpts{ref: "acme/tiny", trackerURL: env.url}); err != nil {
+		t.Fatal(err)
+	}
+	got := env.downloaded[0]
+	if got.outputDir != filepath.Join("acme", "tiny") || got.owner != "acme/tiny" {
+		t.Errorf("outputDir %q owner %q", got.outputDir, got.owner)
+	}
+}
+
 func TestPullRejectsWhatDoesNotVerify(t *testing.T) {
 	env := newHubEnv(t)
 	first := env.publish(t, "v1 weights")

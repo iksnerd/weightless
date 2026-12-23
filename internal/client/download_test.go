@@ -214,7 +214,12 @@ func TestDownloadResumesPartialData(t *testing.T) {
 	tracker := newSwarmTracker(t)
 	startSeeder(t, tracker, torrentBytes, source)
 
+	// An earlier run, then cut back to what an interrupted one leaves.
 	outDir := t.TempDir()
+	download(t, tracker, DownloadOptions{TorrentBytes: torrentBytes, OutputDir: outDir})
+	if err := os.Remove(filepath.Join(outDir, "model.bin")); err != nil {
+		t.Fatal(err)
+	}
 	writeFiles(t, outDir, map[string][]byte{"model.bin.part": content[:7*testPieceLength]})
 	download(t, tracker, DownloadOptions{TorrentBytes: torrentBytes, OutputDir: outDir})
 

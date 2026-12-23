@@ -3,8 +3,12 @@
 # Restore the database from Litestream if it doesn't exist
 if [ ! -f /data/weightless.db ]; then
     echo "Restoring database from replica..."
-    # If restore fails (e.g. first run), just continue and let initSchema create it
-    litestream restore -if-db-not-exists -if-replica-exists /data/weightless.db || echo "No replica found, starting fresh."
+    # With no replica yet (first run) this succeeds and leaves no database. Any
+    # failure stops here: an empty database would be replicated over the backup.
+    litestream restore -if-db-not-exists -if-replica-exists /data/weightless.db || {
+        echo "Restore failed, not starting." >&2
+        exit 1
+    }
 fi
 
 # Run litestream replicate in the background

@@ -24,6 +24,9 @@ var (
 func main() {
 	// Initialize configuration and database
 	tracker.InitConfig()
+	if err := tracker.CheckConfig(); err != nil {
+		log.Fatal(err)
+	}
 	tracker.MustOpenDB()
 	tracker.InitSchema()
 

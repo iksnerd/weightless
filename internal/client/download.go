@@ -35,6 +35,9 @@ type DownloadOptions struct {
 	WebSeeds    []string
 	AnnounceURL string
 	OutputDir   string
+	// Owner names whose earlier files in OutputDir may be replaced; empty
+	// means only this same torrent's.
+	Owner string
 	// Seed keeps serving the data after the download until ctx is cancelled.
 	Seed bool
 	// OnMetadata is called once, before any data is downloaded.
@@ -116,6 +119,16 @@ func Download(ctx context.Context, opts DownloadOptions) error {
 
 	if err := checkPaths(t.Info()); err != nil {
 		return fmt.Errorf("unsafe torrent: %w", err)
+	}
+	if err := checkReserved(t.Info()); err != nil {
+		return fmt.Errorf("unsafe torrent: %w", err)
+	}
+	owner := opts.Owner
+	if owner == "" {
+		owner = fmt.Sprintf("%x", infoHash)
+	}
+	if err := claim(t.Info(), outDir, owner); err != nil {
+		return err
 	}
 	if err := t.OpenStorage(ctx, nil); err != nil {
 		return err

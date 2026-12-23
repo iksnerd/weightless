@@ -2,6 +2,7 @@ package tracker
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -89,4 +90,12 @@ func HealthHandler(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	fmt.Fprint(w, "OK")
+}
+
+// CheckConfig refuses a configuration that is not safe to serve with.
+func CheckConfig() error {
+	if registryKey() == "" {
+		return errors.New("REGISTRY_KEY is not set: anyone could delete and permanently block releases. Set it to a long random value, for example from `openssl rand -hex 32`")
+	}
+	return nil
 }

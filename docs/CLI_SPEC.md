@@ -119,7 +119,7 @@ wl get --tracker https://tracker.example --user-id alice "magnet:?xt=urn:btih:ab
 5. Announces `started` (before step 3 when metadata has to come from peers) and downloads from peers and web seeds (BEP 19, from `ws=` and the torrent's `url-list`), asking the tracker for new peers every minute
 6. Announces `completed` then `stopped` (or just `stopped` on failure or Ctrl-C), reporting the bytes actually transferred. With `--seed` it stays in the swarm until interrupted
 
-A multi-file torrent's files are written directly into `--output`, with no directory named after the torrent. BEP 47 padding files are not written. The download fails if the tracker lists no peers and there is no web seed, or if no new data arrives for 2 minutes; running it again resumes.
+A multi-file torrent's files are written directly into `--output`, with no directory named after the torrent. An existing file is never overwritten unless an earlier download wrote it: of the same torrent for `get`, of the same repository for `pull`. That is recorded in `.wl-download` in the folder. Torrents naming a `.git` path or `.wl-download` are refused. BEP 47 padding files are not written. The download fails if the tracker lists no peers and there is no web seed, or if no new data arrives for 2 minutes; running it again resumes.
 
 ### Input safety
 
@@ -161,7 +161,7 @@ Flags go before the arguments. `<config>` is `WL_CONFIG_DIR`, or `weightless` un
 
 **`keygen`** writes a new Ed25519 private key (hex seed, mode 0600) to `--out` (default `<config>/key`) and prints the public key. It never overwrites a file and never prints the private key. There is no recovery or rotation.
 
-**`publish`** flags: `--tracker`, `--key`, `--type model|dataset` (required for a new repository), `--message` (at most 1024 bytes), `--piece-length` (`--user-id` and `--secret` are accepted and ignored). It reads the repository head, builds the hybrid torrent, writes `<name>.torrent` to the current directory, then signs a revision whose parent is that head and sends both; the hub registers the torrent. No `REGISTRY_KEY` is needed. The torrent must be at most 16 MiB: raise `--piece-length` for large content. If someone else published in between, the hub answers 409: run it again. It does not seed.
+**`publish`** flags: `--tracker`, `--key`, `--type model|dataset` (required for a new repository), `--message` (at most 1024 bytes), `--piece-length` (`--user-id` and `--secret` are accepted and ignored). It reads the repository head, builds the hybrid torrent, writes `<name>.torrent` to the current directory, then signs a revision whose parent is that head and sends both; the hub registers the torrent. No `REGISTRY_KEY` is needed. The torrent must be at most 16 MiB: raise `--piece-length` for large content. If someone else published in between, the hub answers 409: run it again. It does not seed. From a folder, `.git`, `.env`, `.env.*` and `.wl-download` are left out, and each is logged; `wl create` does the same.
 
 **`mirror`** publishes a public Hugging Face or ModelScope repository as a revision, with that host as its web seed, so it can be pulled while nobody seeds. Flags: `--from` (`huggingface`, the default, or `modelscope`), `--dataset` (the source is a dataset), `--revision` (branch, tag or commit; default `main` on Hugging Face, `master` on ModelScope), `--dir` (keep the files; default is a temporary directory that is removed), `--tracker`, `--key`, `--message` (default: the source and commit), `--piece-length`. `HF_ENDPOINT` replaces `https://huggingface.co`, and `MODELSCOPE_ENDPOINT` replaces `https://modelscope.cn`.
 
@@ -176,7 +176,7 @@ It downloads every file of one commit and checks each against the size and hash 
 - Running it again for the same commit publishes another revision.
 - If the host deletes the repository or limits traffic, only peers can serve it.
 
-**`pull`** flags: `--tracker`, `--output`, `--user-id`, `--secret`. Without `@revision` it takes the head. Before downloading it checks that:
+**`pull`** flags: `--tracker`, `--output` (default `publisher/repo`), `--user-id`, `--secret`. Without `@revision` it takes the head. Before downloading it checks that:
 
 1. the revision names the requested repository (and revision);
 2. its ID and signature verify against the publisher key;
