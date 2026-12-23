@@ -269,6 +269,13 @@ wl mirror --from modelscope Qwen/Qwen2.5-0.5B-Instruct acme/qwen-small
 
 ## Development
 
+| Script (run from the repository root) | What it does |
+|---|---|
+| `scripts/build.sh` | Builds `weightless` and `wl` |
+| `scripts/dev.sh` | Builds, then runs the tracker. Makes up a `REGISTRY_KEY` if none is set and there is no `.env.local` |
+| `scripts/test.sh` | Runs the tests with a coverage report |
+| `scripts/gen_auth_torrent.sh` | Registers a test torrent on a running tracker and prints its passkey announce URL. Needs `TRACKER_SECRET` and `REGISTRY_KEY` |
+
 ```bash
 # Run tests
 go test ./...
@@ -323,6 +330,7 @@ Behind a reverse proxy, set `CLIENT_IP_HEADER` to the header in which the proxy 
 - [CLI_SPEC.md](docs/CLI_SPEC.md) — `wl` command reference.
 - [PASSKEY_AUTH.md](docs/PASSKEY_AUTH.md) — HMAC passkey scheme.
 - [USAGE_SYNC_SPEC.md](docs/USAGE_SYNC_SPEC.md) — tracker-to-Hub usage-sync contract.
+- Diagrams: [how `wl get` finds metadata](docs/API_REGISTRY_GET.mmd) · [in-memory state and flushing](docs/IN_MEMORY_FLUSH.mmd) · [peer wire states](docs/STATE_MACHINE.mmd).
 
 ## License
 
