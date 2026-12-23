@@ -12,7 +12,7 @@ flowchart TD
     end
     
     subgraph Workers ["Background Goroutines"]
-        PRUNE(("Pruner<br/>(Every 2 mins)")):::worker
+        PRUNE(("Pruner<br/>(Every 30 mins)")):::worker
         FLUSH(("Flusher<br/>(Every 10 secs)")):::worker
     end
     
@@ -25,7 +25,7 @@ flowchart TD
     SCR -- "Read (RLock)" --> MUTEX
     MUTEX --- MAP
     
-    PRUNE -- "Write (Lock)<br/>Remove peers > 45m old" --> MUTEX
+    PRUNE -- "Write (Lock)<br/>Remove peers > 1h old" --> MUTEX
     
     FLUSH -- "Read (RLock)<br/>Copy state snapshot" --> MUTEX
     FLUSH -- "Batch INSERT/UPDATE<br/>Background Transaction" --> SQLITE

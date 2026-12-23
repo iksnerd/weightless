@@ -1,8 +1,12 @@
 # Weightless
 
-A hybrid BitTorrent v1+v2 (BEP 3/7/48/52) tracker and data registry built in Go. Zero-CGO, single binary, SQLite-backed.
+Weightless distributes model weights, datasets and other large files over BitTorrent. It is a tracker and registry written in Go (SQLite, no cgo) and a CLI, `wl`.
 
-Weightless is a protocol for distributing datasets, model weights, and large files over BitTorrent — with built-in metadata registration, verification, and branding.
+Publishers sign each release of a repository (`publisher/name`), and `wl pull` checks the signature before it downloads. A public Hugging Face or ModelScope repository can be mirrored with that host as its web seed, so nobody has to seed it.
+
+[CLI reference](docs/CLI_SPEC.md) · [API reference](docs/API_SPEC.md) · [White paper](docs/WHITEPAPER.md)
+
+On this page: [Quick start](#quick-start) · [`wl` CLI](#wl-cli) · [Hub repositories](#hub-repositories) · [Deployment](#deployment)
 
 ## Quick Start
 
@@ -20,16 +24,21 @@ export REGISTRY_KEY=$(openssl rand -hex 32)
 # Create a branded torrent and register it
 ./wl create --name "My Dataset" --tracker http://localhost:8080 --api-key "$REGISTRY_KEY" ./path/to/data
 
-# Open the .torrent in Transmission / qBittorrent and start seeding
+# Seed it from here, or open the .torrent in Transmission / qBittorrent
+./wl seed "My Dataset.torrent" ./path/to/data
 ```
+
+To publish signed repositories or mirror a model host, see [Hub repositories](#hub-repositories). There are no prebuilt binaries of the current version; build from source.
 
 ## What it does
 
 - **Registry API** — torrents are registered with metadata (name, publisher, license, category, tags). The tracker only serves peers for registered hashes.
+- **Signed repositories** — each revision is signed with the publisher's Ed25519 key and points at one torrent. `wl pull` pins the key and refuses a rolled-back history.
+- **Mirroring** — `wl mirror` publishes a public Hugging Face or ModelScope repository with the host as its web seed.
 - **Hybrid v1+v2** — creates BEP 52 hybrid torrents and accepts both SHA-1 (20-byte) and SHA-256 (32-byte) info hashes on announce/scrape. v1 and v2 clients share the same registry.
 - **In-memory swarm state** — peer data lives in RAM for fast announce responses, with periodic background flush to SQLite.
 - **Single binary** — Go + SQLite (WAL mode, zero-CGO). No external databases, no message queues.
-- **Scale-to-zero** — runs on Cloud Run or similar. Litestream replicates SQLite to GCS/S3 for durability.
+- **Durable on disposable hosts** — the container replicates SQLite to object storage with Litestream (configured for Google Cloud Storage).
 - **Registry-only tracking** — rejects unregistered hashes. No open tracker abuse.
 
 ---
@@ -37,30 +46,24 @@ export REGISTRY_KEY=$(openssl rand -hex 32)
 ## Architecture
 
 ```
-┌─────────────┐     ┌──────────────┐     ┌─────────────────┐
-│  wl CLI     │────▶│  Tracker     │◀────│  BT Clients     │
-│  (create)   │     │  (Go binary) │     │  (Transmission)  │
-└─────────────┘     └──────┬───────┘     └─────────────────┘
-                           │
-                    ┌──────▼───────┐
-                    │  In-Memory   │ (High Performance,
-                    │  Swarm State │  Registry-Only)
-                    └──────┬───────┘
-                           │ (Periodic Background Flush)
-                    ┌──────▼───────┐
-                    │  SQLite      │
-                    │  (WAL mode)  │
-                    └──────────────┘
+┌──────────────┐   publish, pull   ┌──────────────────┐   announce   ┌──────────────┐
+│  wl CLI      │──────────────────▶│  Tracker         │◀─────────────│  BT clients  │
+└──────┬───────┘                   │  registry + hub  │              └──────┬───────┘
+       │                           │  swarm state     │                     │
+       │                           │  SQLite (WAL)    │                     │
+       │                           └──────────────────┘                     │
+       │          file data: peer to peer, or from a web seed               │
+       └──────────────▶  peers · Hugging Face · ModelScope · HTTP  ◀────────┘
 ```
 
-**Key Features of the Tracker:**
-- **High-Performance In-Memory State:** Active swarms are tracked in RAM for zero-latency `/announce` responses, with periodic background flushes to SQLite for durability.
-- **Registry-Only Tracking:** The tracker is "closed" and will immediately reject any `/announce` requests for `info_hash`es that haven't been explicitly registered via the API. This prevents database bloat and abuse.
-- **IP Rate Limiting:** Built-in Token Bucket rate limiter (5 req/sec) protects against DDoS and aggressive scraping.
-- **Authenticated Swarms:** Signed passkeys (HMAC-SHA256) for user-level bandwidth tracking without a central user database.
-- **Downtime Resilience:** Three-tier usage tracking (RAM -> SQLite backlog -> external sync) handles network outages gracefully.
-- **Observability:** Exposes a `/metrics` endpoint in Prometheus format.
-- **LangSec-hardened parsers:** Typed announce recognizer, bounded bencode validator, strict BEP 3 handshake, and torrent file paths validated before anything touches disk. Every untrusted input boundary recognizes against a formal grammar before any business logic runs — no shotgun parsers in the public attack surface.
+The tracker stores metadata and `.torrent` files, never the data itself.
+
+- **In-memory swarms:** peers are kept in RAM and flushed to SQLite every 10 seconds.
+- **Registry-only:** an `/announce` for an unregistered hash is rejected.
+- **Rate limiting:** a token bucket per client address, 5 requests a second with bursts of 10, on announce, scrape and the API.
+- **Passkeys:** signed (HMAC-SHA256) announce URLs attribute traffic to a user without a user table.
+- **Usage sync:** per-user deltas go to an external service; failed batches wait in SQLite.
+- **Input checks:** announce fields, bencode structure and torrent file paths are validated before use.
 
 **Tracker endpoints:**
 
@@ -70,12 +73,13 @@ export REGISTRY_KEY=$(openssl rand -hex 32)
 | `/announce` | GET | BEP 3/7/52 peer announce (compact format, rate-limited, registry-only) |
 | `/scrape` | GET | BEP 48 swarm stats (rate-limited, max 100 hashes per request) |
 | `/api/registry` | GET | Lookup torrent metadata by info_hash (v2 or v1 hash) |
-| `/api/registry` | POST | Register torrent metadata (JSON body) |
+| `/api/registry` | POST | Register torrent metadata (JSON body, requires API key) |
 | `/api/registry` | DELETE | Takedown: remove entry + block hash (requires API key) |
 | `/api/registry/search` | GET | Search registry by name, category, publisher, tags |
 | `/api/registry/torrent` | GET | Download .torrent file by info_hash |
 | `/api/registry/meta` | GET | Pre-parsed JSON metadata (file tree, piece info, total size) |
 | `/api/hub/publishers` | POST | Create a publisher (requires `REGISTRY_KEY`) |
+| `/api/hub/repos` | GET | List repositories, most recently published first |
 | `/api/hub/repos/{publisher}/{name}` | GET | Repository head and paginated history |
 | `/api/hub/repos/{publisher}/{name}/revisions` | POST | Publish a signed revision |
 | `/api/hub/repos/{publisher}/{name}/revisions/{id}` | GET | One revision |
@@ -233,6 +237,7 @@ wl mirror --from modelscope Qwen/Qwen2.5-0.5B-Instruct acme/qwen-small
 | `PORT` | `8080` | HTTP listen port |
 | `DB_PATH` | `./weightless.db` | SQLite database path |
 | `MAX_PEERS` | `50` | Max peers returned per announce |
+| `CLIENT_IP_HEADER` | _(unset)_ | Header in which a reverse proxy passes the client address. See [Deployment](#deployment) |
 | `REGISTRY_KEY` | _(required)_ | The tracker will not start without it. POST and DELETE on `/api/registry` and creating a hub publisher require it in the `X-Weightless-Key` header (`wl create --api-key`). `.env.local` works. |
 | `TRACKER_SECRET` | _(unset)_ | If set, enables HMAC-SHA256 passkey auth on `/announce` |
 | `OPEN_TRACKER` | `false` | If `true`, accepts announces for any info_hash (disables registry-only check) |
@@ -251,6 +256,8 @@ wl mirror --from modelscope Qwen/Qwen2.5-0.5B-Instruct acme/qwen-small
 | `WL_SOURCE` | _(unset)_ | Source tag injected into torrent info dict |
 | `WL_CREATED_BY` | _(unset)_ | "Created by" field in torrent metadata |
 | `WL_CONFIG_DIR` | OS config dir + `weightless` | Holds the publisher private key and pinned publisher keys |
+| `HF_ENDPOINT` | `https://huggingface.co` | Hugging Face address used by `wl mirror` |
+| `MODELSCOPE_ENDPOINT` | `https://modelscope.cn` | ModelScope address used by `wl mirror` |
 
 ## Key Design Decisions
 
@@ -258,7 +265,7 @@ wl mirror --from modelscope Qwen/Qwen2.5-0.5B-Instruct acme/qwen-small
 - **Zero-CGO** — Pure Go SQLite via `modernc.org/sqlite`. Single static binary, no system deps.
 - **Configurable branding** — Source tag and "created by" are set via env vars, not hardcoded. Library users set their own.
 - **Registry-only by default** — Tracker rejects unregistered hashes. Set `OPEN_TRACKER=true` for open tracker mode.
-- **Public torrents by default** — DHT and PEX enabled. Use `--private` flag to disable.
+- **Public torrents by default** — torrents are not marked private, so other clients may use DHT and PEX (`--private` stops that). `wl` itself does not use DHT.
 
 ## Development
 
@@ -279,34 +286,39 @@ go clean -cache && rm -f weightless wl weightless.db*
 
 ## Deployment
 
+Every deployment needs `REGISTRY_KEY`. Run one instance: swarm state lives in its memory.
+
 **Local:**
 ```bash
-go run ./cmd/tracker/
+REGISTRY_KEY=$(openssl rand -hex 32) go run ./cmd/tracker/
 ```
 
-**App Engine:**
-```bash
-gcloud app deploy
-```
-
-**Docker:**
+**Docker, without backups:**
 ```bash
 docker build -t weightless .
-docker run -p 8080:8080 weightless
+docker run -p 8080:8080 -v weightless-data:/data -e REGISTRY_KEY weightless weightless
 ```
+
+**Docker with Litestream replication** (the image's default command):
+```bash
+docker run -p 8080:8080 -e REGISTRY_KEY -e BACKUP_BUCKET -e GCS_ACCESS_KEY -e GCS_SECRET_KEY weightless
+```
+
+It restores the database from the bucket before starting, and refuses to start if the restore fails or no bucket is set. [litestream.yml](litestream.yml) points at Google Cloud Storage; [scripts/run.sh](scripts/run.sh) is the start script.
+
+**Cloud Run** runs the same image. Set the four variables above and limit it to one instance (`--max-instances 1`):
+```bash
+gcloud run deploy weightless --source . --max-instances 1
+```
+
+`app.yaml` (App Engine) is not usable as it stands: it sets no `REGISTRY_KEY` and keeps the database in `/tmp`, which is lost on restart.
 
 Behind a reverse proxy, set `CLIENT_IP_HEADER` to the header in which the proxy passes the client's address (`CF-Connecting-IP` behind Cloudflare). Without it every peer is recorded with the proxy's address and all clients share one rate limit. Name only a header the proxy sets itself, never `X-Forwarded-For`. The image holds no `.env.local`: give the container its environment variables.
-
-**Cloud Run** (with Litestream replication):
-```bash
-# See scripts/run.sh and litestream.yml
-gcloud run deploy weightless --source .
-```
 
 ## Documentation
 
 - [WHITEPAPER.md](docs/WHITEPAPER.md) — the systems argument: what Weightless is and why the design is sound.
-- [RFC-0001](docs/RFC-0001-torrent-signing.md) — proposed Ed25519 hybrid torrent signing scheme (provenance).
+- [RFC-0001](docs/RFC-0001-torrent-signing.md) — proposed Ed25519 signing of single torrents (not implemented; hub revisions are signed differently).
 - [API_SPEC.md](docs/API_SPEC.md) — full tracker and registry endpoint reference.
 - [CLI_SPEC.md](docs/CLI_SPEC.md) — `wl` command reference.
 - [PASSKEY_AUTH.md](docs/PASSKEY_AUTH.md) — HMAC passkey scheme.

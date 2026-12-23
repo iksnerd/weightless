@@ -1,6 +1,8 @@
 # `wl` CLI — Weightless Torrent Tool
 
-A single Go binary that creates, downloads and seeds hybrid BitTorrent v1+v2 torrents, with built-in tracker registration and passkey authentication.
+← [Back to the README](../README.md)
+
+A single Go binary that creates, downloads and seeds hybrid BitTorrent v1+v2 torrents, publishes and pulls signed repositories, and registers with the tracker.
 
 ```bash
 wl version   # prints the build version, commit, and date (set via -ldflags)
@@ -66,13 +68,13 @@ wl create --name "My-Dataset" --webseed "https://mirror1.example.com/data.tar" .
 
 ## What it Does
 
-1. Walks the file/directory and hashes all content
+1. Walks the file/directory and hashes all content. `.git`, `.env`, `.env.*` and `.wl-download` inside a folder are left out, and each is logged
 2. Builds a **hybrid v1+v2 torrent**:
    - **v1**: SHA-1 piece hashes (for Transmission, qBittorrent compatibility)
    - **v2**: 16KiB-block SHA-256 Merkle trees with piece layers (BEP 52)
 3. Injects the configured `source` tag into the info dict (brands the hash)
 4. Writes `<name>.torrent` to the current directory
-5. Registers the hashes and metadata with the tracker's `/api/registry` endpoint (JSON POST)
+5. Registers the hashes and metadata with the tracker's `/api/registry` endpoint (JSON POST). This needs `--api-key`; without it the tracker answers 401, `wl` prints a warning and the `.torrent` is still written
 6. Outputs the info hash and magnet link
 
 ## Implementation

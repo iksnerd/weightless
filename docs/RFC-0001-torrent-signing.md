@@ -1,6 +1,6 @@
 # RFC 0001: Lightweight Hybrid Torrent Signing with Ed25519
 
-**Status:** draft (proposed; not yet implemented)
+**Status:** draft (proposed; not yet implemented). Signed hub revisions, implemented since this was written, use a different format: see [API_SPEC.md](API_SPEC.md#hub-repositories-and-revisions).
 **Scope:** A publisher-signature scheme that binds an Ed25519 key to a hybrid v1+v2
 torrent's content identity, verifiable standalone, without PKI, DHT, or a tracker.
 

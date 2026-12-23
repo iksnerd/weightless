@@ -1,5 +1,7 @@
 # Stateless Passkey Authentication System
 
+← [Back to the README](../README.md)
+
 This document details the stateless authentication and usage tracking system implemented in the Weightless tracker.
 
 ## 1. Overview
@@ -48,14 +50,14 @@ Standard BitTorrent clients (Transmission, qBittorrent, etc.) use whatever annou
 
 ### Step C: Usage Tracking (Tiered Resilience)
 
-Weightless uses a three-tier resilience strategy to ensure zero data loss for seeder usage tracking, even if the Hub is offline for extended periods.
+The "Hub" here is the external billing service at `HUB_URL`, not the repository API. Deltas are kept in three places before they are lost: RAM, a SQLite backlog, and the Hub. A batch that is only in RAM when the tracker exits, because the Hub could not be reached, is lost (see [USAGE_SYNC_SPEC.md](USAGE_SYNC_SPEC.md)).
 
 1.  **Tier 1 (High-Speed RAM)**:
     The tracker calculates the bytes uploaded/downloaded since the last announce and stores these **deltas** in a high-speed RAM map: `map[user_id]Usage`.
 2.  **Tier 2 (Resilient Flusher)**:
-    Every 10 seconds, the tracker attempts to flush the RAM map to the external Hub (`HUB_URL`) via a batch POST request. If the Hub is unreachable or returns an error, the tracker **does not discard the data**.
+    Every 10 seconds, the tracker attempts to flush the RAM map to the external Hub (`HUB_URL`) via a batch POST request. If the Hub is unreachable, the deltas stay in RAM and are sent again.
 3.  **Tier 3 (SQLite Failover)**:
-    If a Hub sync fails, the usage deltas are immediately moved from RAM into a local SQLite table: `usage_backlog`. This ensures the data survives a tracker restart or container replacement.
+    If the Hub answers with a status other than 200, the batch moves from RAM into a local SQLite table, `usage_backlog`. It survives a restart, and a container replacement if the database is replicated.
 4.  **Tier 4 (The Drainer)**:
     A dedicated background worker periodically attempts to "drain" the `usage_backlog` table back to the Hub once it returns online.
 
@@ -88,5 +90,5 @@ function generatePasskey(userId: string, secret: string): string {
 
 1. **Secret Rotation**: Changing the `TRACKER_SECRET` instantly revokes all existing passkeys. This is a powerful "kill switch" for the entire network.
 2. **Path Encoding**: We put the passkey in the **URL Path** (not query params) to ensure maximum compatibility with BitTorrent clients that might strip or reorder query parameters.
-3. **Delta Tracking**: By only syncing *deltas* (changes), the system is resilient to tracker restarts. If the tracker dies, only the last 10 seconds of usage data is lost—a negligible amount in a P2P swarm.
+3. **Delta Tracking**: Only *deltas* are synced. If the tracker is killed, the deltas still in RAM are lost: the last 10 seconds, or more while the Hub is unreachable.
 4. **Privacy**: The Better Auth `user_id` is public within the swarm's announce URLs. If absolute privacy is required, the Hub should map `user_id` to a random `internal_id` before signing.

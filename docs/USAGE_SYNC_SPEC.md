@@ -1,5 +1,7 @@
 # Usage-Sync Contract: Tracker → Hub
 
+← [Back to the README](../README.md)
+
 **Status:** the tracker side is implemented (`internal/tracker/usagesync.go`): delta POST,
 header auth, `sync_id` idempotency (§4) and the SQLite backlog. The Hub endpoint lives in the
 separate Hub repository and must persist processed `sync_id`s for §4 to hold.

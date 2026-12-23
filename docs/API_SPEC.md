@@ -1,5 +1,7 @@
 # Weightless API Spec
 
+← [Back to the README](../README.md)
+
 Base URL: `http://localhost:8080` (local) or your deployed tracker URL.
 
 All JSON endpoints return `Content-Type: application/json`.
@@ -12,7 +14,10 @@ The API applies a strict IP-based Token Bucket rate limit to prevent abuse:
 
 **Exceeding the limit:**
 - **`/announce` and `/announce/`:** Returns `200 OK` with a bencoded dictionary: `{"failure reason": "Rate limit exceeded. Please slow down."}`
-- **All other endpoints:** Returns `429 Too Many Requests`.
+- **`/scrape` and `/api/...`:** Returns `429 Too Many Requests`.
+- **`/`, `/health`, `/metrics`:** Not limited.
+
+Behind a reverse proxy, set `CLIENT_IP_HEADER`, or all clients share the proxy's limit.
 
 ---
 
@@ -27,7 +32,7 @@ Weightless uses path-based **Signed Passkeys** for authenticated tracking. This 
 - **Unauthenticated access**: If `TRACKER_SECRET` is not set on the server, the tracker accepts plain `/announce` (with trailing slash optional).
 - **Enforcement**: If `TRACKER_SECRET` is set, requests to `/announce` or invalid passkeys return a bencoded failure reason.
 
-### Strict input validation (LangSec, since v0.4.0)
+### Strict input validation
 
 The tracker fully recognizes the announce request before any business logic runs. Malformed or out-of-range fields are rejected with a typed BEP 3 bencoded `failure reason` (HTTP 200) — no silent fallbacks.
 
@@ -52,7 +57,7 @@ interface RegistryEntry {
   info_hash: string;       // hex-encoded SHA-256 v2 hash
   v1_info_hash?: string;   // hex-encoded SHA-1 v1 hash (for hybrid magnet links)
   name: string;            // display name
-  verified: boolean;       // verified by admin
+  verified: boolean;       // false unless the operator sets it in the database
   completions: number;     // total completed downloads
   description?: string;    // dataset/model description
   publisher?: string;      // creator/organization
@@ -174,7 +179,7 @@ Register or update a torrent entry. Upserts on `info_hash` conflict (updates all
 | Header | Required | Description |
 |--------|----------|-------------|
 | `Content-Type` | yes | `application/json` |
-| `X-Weightless-Key` | if `REGISTRY_KEY` env is set | API authentication key |
+| `X-Weightless-Key` | yes | The tracker's `REGISTRY_KEY` |
 
 **Body:**
 ```json
@@ -200,15 +205,19 @@ Register or update a torrent entry. Upserts on `info_hash` conflict (updates all
 | `size` | no | number | File size in bytes |
 | `category` | no | string | Category |
 | `tags` | no | string | Comma-separated tags |
+| `v1_info_hash` | no | string | Hex SHA-1 hash of a hybrid torrent |
+| `torrent_data` | no | string | Base64 `.torrent` file. Without it `/api/registry/torrent` and `/meta` answer 404 |
+
+An update replaces every field in the table, so a field left out is cleared.
 
 **Response:**
 - `201` — `{"status": "created"}`
 - `400` — Missing required fields or invalid JSON
-- `401` — Missing/wrong API key (only when `REGISTRY_KEY` is set)
+- `401` — Missing or wrong API key
 
 A blocked hash, whether given or computed from `torrent_data`, is refused with `410`.
 
-**Max body size:** 1MB
+**Max body size:** 100 MB
 
 ```bash
 curl -X POST http://localhost:8080/api/registry \
@@ -232,12 +241,12 @@ Remove a torrent entry and block the hash from the tracker. Deletes the registry
 **Headers:**
 | Header | Required | Description |
 |--------|----------|-------------|
-| `X-Weightless-Key` | if `REGISTRY_KEY` env is set | API authentication key |
+| `X-Weightless-Key` | yes | The tracker's `REGISTRY_KEY` |
 
 **Response:**
 - `200` — `{"status": "deleted"}`
 - `400` — Missing info_hash
-- `401` — Missing/wrong API key (only when `REGISTRY_KEY` is set)
+- `401` — Missing or wrong API key
 
 ```bash
 curl -X DELETE "http://localhost:8080/api/registry?info_hash=abc123&reason=dmca" \
@@ -344,7 +353,7 @@ tracker_swarms_total 4
 
 ## Hub: repositories and revisions
 
-A repository `publisher/name` (type `model` or `dataset`) is a chain of immutable, signed revisions, each referencing a registry entry. Publisher names match `^[a-z0-9][a-z0-9-]{1,38}$`; repository names match `^[a-z0-9][a-z0-9._-]{1,95}$` and may not contain `..`. All four endpoints are rate limited like the registry. Errors are plain text. Request bodies must be a single JSON object with known fields only.
+A repository `publisher/name` (type `model` or `dataset`) is a chain of immutable, signed revisions, each referencing a registry entry. Publisher names match `^[a-z0-9][a-z0-9-]{1,38}$`; repository names match `^[a-z0-9][a-z0-9._-]{1,95}$` and may not contain `..`. All hub endpoints are rate limited like the registry. Errors are plain text. Request bodies must be a single JSON object with known fields only.
 
 ### Revision object
 
@@ -517,5 +526,5 @@ The Go tracker does **not** set CORS headers. For local dev with Next.js, either
 
 ```env
 TRACKER_URL=http://localhost:8080
-WEIGHTLESS_API_KEY=your-key-here
+WEIGHTLESS_API_KEY=your-key-here   # the tracker's REGISTRY_KEY
 ```

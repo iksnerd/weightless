@@ -1,6 +1,8 @@
 # What BitTorrent Was Missing: A Thin Registry for AI-Scale Data
 
-*Weightless · 2026-06-21*
+*Weightless · 2026-06-21, revised 2026-12-23*
+
+← [Back to the README](../README.md)
 
 ## Abstract
 
@@ -11,9 +13,9 @@ load-bearing claim is that the *registry*, not the transport, was the missing la
 BitTorrent solved robust bulk distribution in 2003, and what kept it out of the AI data
 stack was the absence of discovery, provenance, and cheap operability as a managed
 service. That layer costs close to nothing to run because it stores metadata and peer
-liveness, never the content. The system is deployed and interoperates with stock clients
-(Transmission 4.x, qBittorrent); large-swarm validation and adoption are still early, and
-this paper says so where it matters.
+liveness, never the content. The system interoperates with stock clients
+(Transmission 4.x, qBittorrent). No public deployment is running today, large-swarm
+validation and adoption have not happened, and this paper says so where it matters.
 
 ## What it does
 
@@ -112,16 +114,16 @@ memory and flush to a file. Nothing about the design's cost grows with how much 
 network moves. That is why it can run at scale-to-zero on a free tier, and it is the reason
 the economics work where a re-hosting approach cannot.
 
-Provenance rides on the same separation. The registry can hold a publisher signature over
-the content's identity (its info hashes) without holding the content. A verifier checks the
-signature against the hashes it already has from the torrent, so trust is established
-without the trusting party ever fetching a byte from the publisher directly. The signing
-scheme is specified separately (see [RFC 0001](RFC-0001-torrent-signing.md)) and is not yet
-implemented; it is planned work, not a shipped claim.
+Provenance rides on the same separation. The hub API keeps a repository as a chain of
+revisions, each signed with the publisher's Ed25519 key over the torrent's info hashes, and
+`wl pull` verifies it against a key pinned on first use. The registry can hold that signature
+without holding the content. Trust on first use is the weak point: it shows that one key
+published a release, not who holds the key. Signing single torrents outside a repository is
+proposed in [RFC 0001](RFC-0001-torrent-signing.md) and is not implemented.
 
 ## Operational experience
 
-Weightless is deployed on Cloud Run with Litestream replication and has been driven
+The repository is set up for Cloud Run with Litestream replication. Weightless has been driven
 end to end against stock clients: `wl create` produces a hybrid torrent that Transmission
 4.x opens and seeds, a second client joins the swarm through the closed tracker, and `wl
 get` resolves a magnet, fetches the info dict over BEP 9 when needed, and downloads with
@@ -153,7 +155,7 @@ implement a DHT node, so discovery is registry-mediated rather than fully tracke
 **Limits (where it has not been pushed).** The single-process in-memory swarm map is the
 scaling ceiling, unmeasured under real load. Ratio enforcement, the mechanism a
 seeder-economy business model would need, is designed but not built; today the tracker
-accounts usage, it does not gate on it. Publisher signing is specified but unimplemented.
+accounts usage, it does not gate on it. Publisher signing covers hub revisions only, with no key rotation or revocation.
 These are stated plainly so that the first reader who looks for them finds them here rather
 than discovering a gap and discounting the rest.
 
@@ -164,6 +166,6 @@ than discovering a gap and discounting the rest.
 - BEP 3 (BitTorrent protocol), BEP 7/23 (compact peers, IPv6), BEP 9 (metadata exchange),
   BEP 11 (PEX), BEP 19 (web seeds), BEP 48 (scrape), BEP 52 (v2). bittorrent.org.
 - [docs/API_SPEC.md](API_SPEC.md) for the registry and tracker endpoints.
-- [RFC 0001](RFC-0001-torrent-signing.md) for the proposed provenance scheme.
+- [RFC 0001](RFC-0001-torrent-signing.md) for the proposed per-torrent signing scheme.
 </content>
 </invoke>

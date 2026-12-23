@@ -8,10 +8,10 @@ sequenceDiagram
     C->>C: Parse magnet link (extract info_hash)
     
     Note over C, T: PATH 1: Fast Path (Weightless Tracker)
-    C->>T: GET /api/registry/{info_hash}
+    C->>T: GET /api/registry/torrent?info_hash=...
     
     alt Found in Registry
-        T-->>C: 200 OK (Full .torrent dict)
+        T-->>C: 200 OK (.torrent file)
         C->>C: Parse metadata, initialize download
     else Not Found / Third-Party Tracker
         T-->>C: 404 / Connection Error
